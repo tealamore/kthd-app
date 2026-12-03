@@ -12,15 +12,18 @@ class RewardPayloadIntegrationTest {
     fun testRewardPayloadCreation() {
         val payload = RewardPayload(
             deviceId = "test_device_id",
-            contextId = 10L,
+            contextId = "ctx-10",
             taskId = 5L,
             screenLocked = true,
             appClosed = true,
-            timeToClose = 45
+            timeToClose = 45,
+            notificationShown = true,
+            windowStartedAt = 1_700_000_000_000L,
+            windowRecovered = false
         )
 
         assertEquals("test_device_id", payload.deviceId)
-        assertEquals(10L, payload.contextId)
+        assertEquals("ctx-10", payload.contextId)
         assertEquals(5L, payload.taskId)
         assertTrue(payload.screenLocked)
         assertTrue(payload.appClosed)
@@ -31,11 +34,14 @@ class RewardPayloadIntegrationTest {
     fun testRewardPayloadDefaultsWhenNotClosed() {
         val payload = RewardPayload(
             deviceId = "test_device_id",
-            contextId = 11L,
+            contextId = "ctx-11",
             taskId = 6L,
             screenLocked = false,
             appClosed = false,
-            timeToClose = 300
+            timeToClose = 300,
+            notificationShown = false,
+            windowStartedAt = 1_700_000_000_000L,
+            windowRecovered = true
         )
 
         assertFalse(payload.screenLocked)

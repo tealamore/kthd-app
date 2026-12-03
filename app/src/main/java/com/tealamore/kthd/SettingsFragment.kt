@@ -62,8 +62,8 @@ class SettingsFragment : Fragment() {
                     }
                 }
                 launch {
-                    viewModel.getAllPayloads().collect { payloads ->
-                        binding.textPayloadsDump.text = payloads.joinToString("\n\n")
+                    viewModel.getAllObservations().collect { observations ->
+                        binding.textPayloadsDump.text = observations.joinToString("\n\n")
                     }
                 }
             }

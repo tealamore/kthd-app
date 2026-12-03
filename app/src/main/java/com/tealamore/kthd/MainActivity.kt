@@ -12,7 +12,12 @@ import androidx.navigation.ui.navigateUp
 import androidx.navigation.ui.setupActionBarWithNavController
 import android.view.Menu
 import android.view.MenuItem
+import androidx.lifecycle.lifecycleScope
+import com.tealamore.kthd.bandit.ResilientBandit
+import com.tealamore.kthd.bandit.RewardWindowRecovery
 import com.tealamore.kthd.databinding.ActivityMainBinding
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import com.tealamore.kthd.network.ApiClient
 import com.tealamore.kthd.network.RequestSyncManager
 
@@ -26,6 +31,7 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
         ApiClient.init(applicationContext)
         RequestSyncManager.startSync(applicationContext)
+        recoverAndSyncBandits()
 
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -53,6 +59,23 @@ class MainActivity : AppCompatActivity() {
                 supportActionBar?.setDisplayHomeAsUpEnabled(false)
             }
             invalidateOptionsMenu()
+        }
+    }
+
+    /**
+     * On app start: finish reward windows interrupted by a force quit or restart, then sync the
+     * bandits, so offline work is uploaded as soon as the participant opens the app (after a
+     * force stop, Android holds back background jobs until then).
+     */
+    private fun recoverAndSyncBandits() {
+        if (!ConsentManager.hasConsented(this)) return
+        val appContext = applicationContext
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                RewardWindowRecovery.create(appContext).recover()
+            } finally {
+                ResilientBandit.get(appContext).requestSync()
+            }
         }
     }
 

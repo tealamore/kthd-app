@@ -1,6 +1,6 @@
 package com.tealamore.kthd.network
 
-import com.tealamore.kthd.data.ContextPayload
+import com.tealamore.kthd.bandit.Bandits
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import retrofit2.HttpException
@@ -10,8 +10,11 @@ import retrofit2.Response
 open class FakeTaskApiService : TaskApiService {
     val errorReports = mutableListOf<ErrorReportPayload>()
 
-    override suspend fun sendContext(payload: ContextPayload, idempotencyKey: String): ContextResponse =
-        throw UnsupportedOperationException("sendContext not stubbed")
+    override suspend fun requestDecision(payload: DecisionPayload, idempotencyKey: String): DecisionResponse =
+        throw UnsupportedOperationException("requestDecision not stubbed")
+
+    override suspend fun syncBandits(payload: BanditSyncPayload, idempotencyKey: String): Bandits =
+        throw UnsupportedOperationException("syncBandits not stubbed")
 
     override suspend fun sendConsent(payload: ConsentPayload, idempotencyKey: String): ConsentResponse =
         throw UnsupportedOperationException("sendConsent not stubbed")

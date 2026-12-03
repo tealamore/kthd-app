@@ -16,10 +16,14 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import com.tealamore.kthd.bandit.AppCategory
+import com.tealamore.kthd.bandit.ContextInput
+import com.tealamore.kthd.bandit.ResilientBandit
+import com.tealamore.kthd.bandit.RewardWindowRecovery
 import com.tealamore.kthd.data.AppDatabase
-import com.tealamore.kthd.data.ContextPayload
+import com.tealamore.kthd.data.ObservationStatus
 import com.tealamore.kthd.network.ApiClient
-import com.tealamore.kthd.network.RequestSyncManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,26 +43,6 @@ class TaskForegroundService : Service() {
     private var thresholdTriggered = false
     private var currentTaskId: Long = -1
     private var appSwitchCount = 0
-
-    // Reward monitoring starts only once the backend has responded to the context request.
-    private val contextResponseHandler = ContextResponseHandler(
-        showNotification = { pending -> showThresholdNotification(pending.appName) },
-        startRewardMonitoring = { pending ->
-            startRewardMonitoring(
-                targetPackage = pending.targetPackage,
-                contextId = pending.contextId,
-                taskId = pending.taskId,
-                deviceId = pending.deviceId
-            )
-        }
-    )
-
-    override fun onCreate() {
-        super.onCreate()
-        serviceScope.launch {
-            RequestSyncManager.contextResponses.collect { contextResponseHandler.onResponse(it) }
-        }
-    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
@@ -94,6 +78,7 @@ class TaskForegroundService : Service() {
         if (pollingJob == null || pollingJob?.isCompleted == true) {
             startPolling(taskLabel)
         }
+        resumeRewardWindows()
 
         return START_STICKY
     }
@@ -102,7 +87,6 @@ class TaskForegroundService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        contextResponseHandler.clear()
         serviceJob.cancel()
     }
 
@@ -195,13 +179,14 @@ class TaskForegroundService : Service() {
     }
 
     private fun triggerThresholdAction(pkg: String, durationSec: Long) {
+        // The category title is shown to the participant; the stable category name is the
+        // model feature sent to the backend.
+        var appType = AppCategory.UNDEFINED
         val appName = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val pm = packageManager
-                val info = pm.getApplicationInfo(pkg, 0)
-                val title = ApplicationInfo.getCategoryTitle(this, info.category)
-                Log.d("TaskForegroundService", "Title: ${title}, category: ${info.category}, info: ${info.toString()}")
-                title as String
+                val info = packageManager.getApplicationInfo(pkg, 0)
+                appType = AppCategory.name(info.category)
+                ApplicationInfo.getCategoryTitle(this, info.category)?.toString() ?: pkg
             } else {
                 pkg
             }
@@ -209,97 +194,116 @@ class TaskForegroundService : Service() {
             Log.d("TaskForegroundService", "exception thrown: $e")
             pkg
         }
-        
-        Log.d("TaskForegroundService", "${THRESHOLD_DURATION/60}-minute threshold hit for $appName ($pkg)")
-        
+
+        Log.d("TaskForegroundService", "${THRESHOLD_DURATION/60}-minute threshold hit for $appName ($pkg, $appType)")
+
+        val taskId = currentTaskId
+        val switchCount = appSwitchCount
         serviceScope.launch {
             if (!ConsentManager.hasConsented(applicationContext)) return@launch
 
             ApiClient.init(applicationContext)
-            val deviceId = ApiClient.getDeviceId(applicationContext)
-            val payload = ContextPayload(
-                taskId = currentTaskId,
-                deviceId = deviceId,
-                appType = appName,
-                continuousDuration = durationSec,
-                switchCount = appSwitchCount
-            )
-            
-            val db = AppDatabase.getDatabase(applicationContext)
-            val dao = db.contextPayloadDao()
-            val payloadId = dao.insert(payload)
-            
-            contextResponseHandler.register(
-                ContextResponseHandler.PendingContext(
-                    contextId = payloadId,
-                    taskId = currentTaskId,
+            val focusedTask = AppDatabase.getDatabase(applicationContext).taskDao().getTaskById(taskId)?.focusedTask ?: false
+            val decision = ResilientBandit.get(applicationContext).decide(
+                ContextInput(
+                    taskId = taskId,
                     targetPackage = pkg,
-                    appName = appName,
-                    deviceId = deviceId
+                    appType = appType,
+                    continuousDuration = durationSec,
+                    focusedTask = focusedTask,
+                    switchCount = switchCount
                 )
-            )
-            val requestId = RequestSyncManager.enqueueContext(applicationContext, payload.copy(id = payloadId))
-            if (requestId < 0) contextResponseHandler.unregister(payloadId)
+            ) ?: return@launch
+
+            val shown = decision.notify && showThresholdNotification(appName)
+            ResilientBandit.get(applicationContext).recordNotificationShown(decision.contextId, shown)
+            // The reward is observed whether or not the participant was notified.
+            startRewardMonitoring(decision.contextId)
         }
     }
 
-    private fun startRewardMonitoring(
-        targetPackage: String,
-        contextId: Long,
-        taskId: Long,
-        deviceId: String
-    ) {
+    /**
+     * Picks up reward windows interrupted by the app being killed or the phone restarting, and
+     * finishes those that are over. Ones still running aren't watched live again: right after a
+     * restart the service doesn't know the foreground app yet, so it would wrongly count the app
+     * as closed. [com.tealamore.kthd.bandit.RewardWindowWorker] finishes them from the usage
+     * history when their 5 minutes are up.
+     */
+    private fun resumeRewardWindows() {
         serviceScope.launch {
-            val startTime = System.currentTimeMillis()
-            val observationDurationMs = 5 * 60 * 1000L // 5 minutes
-            val pollIntervalMs = 1000L
+            ApiClient.init(applicationContext)
+            RewardWindowRecovery.create(applicationContext).recover()
+        }
+    }
 
-            var screenLockedEver = false
-            var appClosedEver = false
-            var timeToCloseSec = 300
+    /**
+     * Watches a new context's 5-minute reward window live, saving progress as it goes so the
+     * window can be picked up again if the app dies (see [RewardWindowRecovery]).
+     */
+    private fun startRewardMonitoring(contextId: String) {
+        serviceScope.launch { monitorRewardWindow(contextId) }
+    }
 
-            val powerManager = getSystemService(POWER_SERVICE) as PowerManager
-            val keyguardManager = getSystemService(KEYGUARD_SERVICE) as KeyguardManager
+    private suspend fun monitorRewardWindow(contextId: String) {
+        val bandit = ResilientBandit.get(applicationContext)
+        val observation = AppDatabase.getDatabase(applicationContext).observationDao().get(contextId) ?: return
+        if (observation.status != ObservationStatus.AWAITING_REWARD) return
 
-            while (System.currentTimeMillis() - startTime < observationDurationMs) {
-                val now = System.currentTimeMillis()
+        val targetPackage = observation.targetPackage
+        val startTime = observation.windowStartedAt
+        val pollIntervalMs = 1000L
 
-                val isScreenOff = !powerManager.isInteractive
-                val isLocked = keyguardManager.isDeviceLocked
+        var screenLockedEver = observation.windowScreenLocked
+        var appClosedEver = observation.windowAppClosed
+        var timeToCloseSec = observation.windowTimeToClose
+        var lastSavedAt = 0L
 
-                val state = RewardEvaluator.evaluate(
-                    targetPackage = targetPackage,
-                    currentForegroundPackage = currentForegroundPackage,
-                    isScreenOff = isScreenOff,
-                    isLocked = isLocked,
-                    startTimeMs = startTime,
-                    nowMs = now,
-                    previousScreenLockedEver = screenLockedEver,
-                    previousAppClosedEver = appClosedEver,
-                    previousTimeToCloseSec = timeToCloseSec
-                )
+        val powerManager = getSystemService(POWER_SERVICE) as PowerManager
+        val keyguardManager = getSystemService(KEYGUARD_SERVICE) as KeyguardManager
 
-                screenLockedEver = state.screenLocked
-                appClosedEver = state.appClosed
-                timeToCloseSec = state.timeToCloseSec
+        while (System.currentTimeMillis() < observation.windowEndsAt) {
+            val now = System.currentTimeMillis()
 
-                delay(pollIntervalMs.milliseconds)
+            val isScreenOff = !powerManager.isInteractive
+            val isLocked = keyguardManager.isDeviceLocked
+
+            val state = RewardEvaluator.evaluate(
+                targetPackage = targetPackage,
+                currentForegroundPackage = currentForegroundPackage,
+                isScreenOff = isScreenOff,
+                isLocked = isLocked,
+                startTimeMs = startTime,
+                nowMs = now,
+                previousScreenLockedEver = screenLockedEver,
+                previousAppClosedEver = appClosedEver,
+                previousTimeToCloseSec = timeToCloseSec
+            )
+
+            val changed = state.screenLocked != screenLockedEver || state.appClosed != appClosedEver
+            screenLockedEver = state.screenLocked
+            appClosedEver = state.appClosed
+            timeToCloseSec = state.timeToCloseSec
+
+            // The foreground app is only refreshed by the 20 s usage poll, so progress is
+            // only vouched for up to the last poll; recovery fills in anything after it.
+            if (changed || now - lastSavedAt >= PROGRESS_SAVE_INTERVAL_MS) {
+                bandit.recordWindowProgress(contextId, screenLockedEver, appClosedEver, timeToCloseSec, minOf(now, lastPollTime))
+                lastSavedAt = now
             }
 
-            val rewardPayload = com.tealamore.kthd.network.RewardPayload(
-                deviceId = deviceId,
-                contextId = contextId,
-                taskId = taskId,
-                screenLocked = screenLockedEver,
-                appClosed = appClosedEver,
-                timeToClose = timeToCloseSec
-            )
-
-            RequestSyncManager.enqueueReward(applicationContext, rewardPayload)
+            delay(pollIntervalMs.milliseconds)
         }
+
+        bandit.recordWindowProgress(contextId, screenLockedEver, appClosedEver, timeToCloseSec, minOf(observation.windowEndsAt, lastPollTime))
+        bandit.finishRewardWindow(contextId)
     }
 
-    private fun showThresholdNotification(appName: String) {
+    /**
+     * Shows the intervention notification. Returns whether Android will actually display it
+     * (false if the participant turned off notifications or the alert channel), which is logged
+     * with the decision for the study.
+     */
+    private fun showThresholdNotification(appName: String): Boolean {
         val notificationManager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         createAlertChannel()
 
@@ -311,7 +315,12 @@ class TaskForegroundService : Service() {
             .setAutoCancel(true)
             .build()
 
+        val enabled = NotificationManagerCompat.from(this).areNotificationsEnabled() &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                notificationManager.getNotificationChannel(ALERT_CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE)
+        if (!enabled) return false
         notificationManager.notify(ALERT_NOTIFICATION_ID, notification)
+        return true
     }
 
     private fun createAlertChannel() {
@@ -383,6 +392,7 @@ class TaskForegroundService : Service() {
         private const val EXTRA_TASK_ID = "extra_task_id"
         private const val ACTION_STOP = "action_stop"
         private const val THRESHOLD_DURATION = 60
+        private const val PROGRESS_SAVE_INTERVAL_MS = 15_000L
 
         fun startService(context: Context, taskLabel: String, taskId: Long) {
             val intent = Intent(context, TaskForegroundService::class.java).apply {

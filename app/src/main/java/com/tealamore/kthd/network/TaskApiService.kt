@@ -2,7 +2,8 @@ package com.tealamore.kthd.network
 
 import android.content.Context
 import android.provider.Settings
-import com.tealamore.kthd.data.ContextPayload
+import com.google.gson.GsonBuilder
+import com.tealamore.kthd.bandit.Bandits
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
@@ -17,11 +18,17 @@ import retrofit2.http.POST
  * request, so the backend can recognise and skip duplicates.
  */
 interface TaskApiService {
-    @POST("context")
-    suspend fun sendContext(
-        @Body payload: ContextPayload,
+    @POST("decision")
+    suspend fun requestDecision(
+        @Body payload: DecisionPayload,
         @Header(IDEMPOTENCY_KEY_HEADER) idempotencyKey: String
-    ): ContextResponse
+    ): DecisionResponse
+
+    @POST("bandit/sync")
+    suspend fun syncBandits(
+        @Body payload: BanditSyncPayload,
+        @Header(IDEMPOTENCY_KEY_HEADER) idempotencyKey: String
+    ): Bandits
 
     @POST("consent")
     suspend fun sendConsent(
@@ -84,10 +91,13 @@ object ApiClient {
         .addInterceptor(logging)
         .build()
 
+    /** Nulls are sent explicitly: the contract marks fields like `reward: null` as required. */
+    val gson = GsonBuilder().serializeNulls().create()
+
     val service: TaskApiService by lazy {
         Retrofit.Builder()
             .baseUrl(BASE_URL)
-            .addConverterFactory(GsonConverterFactory.create())
+            .addConverterFactory(GsonConverterFactory.create(gson))
             .client(client)
             .build()
             .create(TaskApiService::class.java)
