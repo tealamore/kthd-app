@@ -72,17 +72,18 @@ The app persists every queued request in a local queue before sending it, so req
 
 ### Context features
 
-A context `s` is built from three fields:
+A context `s` is built from two fields:
 
 | Field | Type | Encoding into `s` |
 | :--- | :--- | :--- |
 | `app_type` | `string` | One-hot over `policy.features.app_types`, in that order. A value not in the list encodes as all zeros (the reference category). |
-| `continuous_duration` | `number` (seconds) | `(continuous_duration - policy.features.continuous_duration.mean) / policy.features.continuous_duration.scale` |
 | `focused_task` | `boolean` | `1` if the task is a focused task, else `0` |
 
 `app_type` is the foreground app's Android category, sent as a stable name rather than the localized title: one of `GAME`, `AUDIO`, `VIDEO`, `IMAGE`, `SOCIAL`, `NEWS`, `MAPS`, `PRODUCTIVITY`, `ACCESSIBILITY`, `UNDEFINED` (`ApplicationInfo.CATEGORY_*`). Apps with no category, or whose category can't be read, are `UNDEFINED`.
 
-So `s = [onehot(app_type)..., duration_z, focused_task]`, of length `d = len(app_types) + 2`.
+So `s = [onehot(app_type)..., focused_task]`, of length `d = len(app_types) + 1`.
+
+`continuous_duration` and `switch_count` are still sent and logged, but are not model features.
 
 ### Reward model
 
@@ -111,13 +112,14 @@ The mean and covariance are `μ = Λ⁻¹η` and `Σ = Λ⁻¹`.
 The scalar reward `R` used to update a bandit is computed from a reward observation as:
 
 ```
-R = reward.intercept
-  + reward.screen_locked * (screen_locked ? 1 : 0)
+R = reward.screen_locked * (screen_locked ? 1 : 0)
   + reward.app_closed    * (app_closed    ? 1 : 0)
-  + reward.time_to_close * time_to_close
+  + reward.time_to_close * (1 − time_to_close / 300)
 ```
 
-with the weights from `policy.reward`.
+with the weights from `policy.reward`. The weights are non-negative and sum to 1, so `R` is always in `[0, 1]`. The `time_to_close` term is `1` if the app was closed immediately and `0` if it was never closed (`time_to_close = 300`).
+
+The reward is computed by whichever side applies it: the backend for rewards it receives on `/reward`, and the phone for rewards of pending observations.
 
 ### Update
 
@@ -160,22 +162,33 @@ notify = uniform(0, 1) < π
 
 ### Worked example
 
-Policy: `app_types = ["SOCIAL", "GAME"]`, `continuous_duration = {mean: 70, scale: 10}`, `alpha = 0.5`, `min_probability = 0.1`, `max_probability = 0.9`.
-Context: `app_type = "SOCIAL"`, `continuous_duration = 75`, `focused_task = true`.
+Policy: `app_types = ["SOCIAL", "GAME"]`, `alpha = 0.5`, `min_probability = 0.1`, `max_probability = 0.9`, `noise_variance = 1`, reward weights `1/3` each.
+Context: `app_type = "SOCIAL"`, `focused_task = true`.
+
+**Decision**
 
 ```
-s = [1, 0, 0.5, 1]                         d = 4, p = 10
-a = [0, 0, 0, 0, 0, 1, 1, 0, 0.5, 1]
+s = [1, 0, 1]                              d = 3, p = 8
+a = [0, 0, 0, 0, 1, 1, 0, 1]
 
-global:      precision = 2·I,  eta = [0.2, 0, 0, 0, 0, 0.4, 0.2, -0.2, 0.6, 0.4]
-participant: precision = 4·I,  eta = [0, 0, 0, 0, 0, -1.6, 0, 0, -0.8, 0.4]
+global:      precision = 2·I,  eta = [0.2, 0, 0, 0, 0.4, 0.2, -0.2, 0.4]
+participant: precision = 4·I,  eta = [0, 0, 0, 0, -1.6, 0, 0, 0.4]
 
-aᵀμ_global = 0.65      aᵀΣ_global a = 1.625
-aᵀμ_i      = -0.4      aᵀΣ_i a      = 0.8125
-m = 0.125   v = 0.609375   m/√v = 0.16013   π = 0.5636
+aᵀμ_global = 0.5       aᵀΣ_global a = 1.5
+aᵀμ_i      = -0.3      aᵀΣ_i a      = 0.75
+m = 0.1   v = 0.5625   m/√v = 0.13333   π = 0.5530
 ```
 
-With no participant bandit, the same context gives `m/√v = 0.65/√1.625 = 0.50990`, `π = 0.6949`.
+With no participant bandit, the same context gives `m/√v = 0.5/√1.5 = 0.40825`, `π = 0.6585`.
+
+**Update**, after notifying (`A = 1`) and observing `screen_locked = true`, `app_closed = true`, `time_to_close = 45`:
+
+```
+R = (1 + 1 + (1 − 45/300)) / 3 = 0.95
+x = x(s, 1) = [1, 1, 0, 1, 1, 1, 0, 1]
+Λ ← Λ + x xᵀ        (adds 1 to every entry Λ[j][k] where x_j = x_k = 1)
+η ← η + 0.95 · x    (global: [1.15, 0.95, 0, 0.95, 1.35, 1.15, -0.2, 1.35])
+```
 
 ### Phone-side bookkeeping (informative)
 
@@ -247,13 +260,15 @@ Sent when a participant reaches the continuous app usage threshold (60 s) in ano
 
 #### Local decisions
 
-When `/decision` fails, the phone decides with its local bandits using the same policy, shows the notification if `notify` is `true`, and records the context and decision as a pending observation with `source: "local"`. Its reward is never sent to `/reward`; it is uploaded through `/bandit/sync`.
+When `/decision` fails, the phone decides with its local bandits using the same policy, shows the notification if `notify` is `true`, and records the context and decision as a pending observation with `source: "local"`.
+
+The reward for a local decision is **never sent to `/reward`**. When its 5-minute window ends, the phone computes `R`, applies it to its local bandits, and immediately tries `/bandit/sync` with the observation in it. If that sync fails, the observation stays pending and goes in a later sync.
 
 ---
 
 ### 2. Report Reward Information
 
-Sent 5 minutes (300 seconds) after a decision **made by the backend**, whether or not it notified. Sent directly with a 10 s timeout and never retried. The backend computes `R` (see *Reward value*) and updates the global and participant bandits, unless a reward for this `context_id` has already been applied.
+Sent 5 minutes (300 seconds) after a decision **made by the backend**, whether or not it notified. Never sent for a local decision (see *Local decisions*). Sent directly with a 10 s timeout and never retried. The backend computes `R` (see *Reward value*) and updates the global and participant bandits, unless a reward for this `context_id` has already been applied.
 
 If the request fails, the phone applies the reward to its local bandits and uploads it through `/bandit/sync`. Because a request can time out after the backend processed it, the same reward may arrive both here and through `/bandit/sync`; it must be applied only once.
 
@@ -306,6 +321,7 @@ The single bandit call. It uploads the observations the phone handled offline (i
 Sent directly, never through the queue:
 
 * after every successful `/decision` or `/reward`;
+* whenever the phone applies a reward locally (the reward window of a local decision ended, or a `/reward` failed);
 * by a background job whenever the network is available and the phone has pending observations, with exponential backoff until one is accepted.
 
 If it fails, the phone keeps its current bandits and its pending observations, which go in the next sync. Every attempt is a new request built from the phone's state at that moment, with its own `Idempotency-Key`, so an observation can arrive in more than one request (see *Backend processing*).
@@ -413,25 +429,23 @@ The current bandits, including every observation in the request.
     "max_probability": 0.9,
     "noise_variance": 1.0,
     "features": {
-      "app_types": ["SOCIAL", "GAME"],
-      "continuous_duration": { "mean": 70, "scale": 10 }
+      "app_types": ["SOCIAL", "GAME"]
     },
     "reward": {
-      "intercept": 0.0,
-      "screen_locked": 0.5,
-      "app_closed": 0.5,
-      "time_to_close": -0.001
+      "screen_locked": 0.3333,
+      "app_closed": 0.3333,
+      "time_to_close": 0.3334
     }
   },
   "global": {
     "version": 42,
-    "precision": [[2, 0, 0, 0, 0, 0, 0, 0, 0, 0], "... p rows of p numbers ..."],
-    "eta": [0.2, 0, 0, 0, 0, 0.4, 0.2, -0.2, 0.6, 0.4]
+    "precision": [[2, 0, 0, 0, 0, 0, 0, 0], "... p rows of p numbers ..."],
+    "eta": [0.2, 0, 0, 0, 0.4, 0.2, -0.2, 0.4]
   },
   "participant": {
     "version": 7,
-    "precision": [[4, 0, 0, 0, 0, 0, 0, 0, 0, 0], "... p rows of p numbers ..."],
-    "eta": [0, 0, 0, 0, 0, -1.6, 0, 0, -0.8, 0.4]
+    "precision": [[4, 0, 0, 0, 0, 0, 0, 0], "... p rows of p numbers ..."],
+    "eta": [0, 0, 0, 0, -1.6, 0, 0, 0.4]
   }
 }
 ```
@@ -441,13 +455,11 @@ The current bandits, including every observation in the request.
 | :--- | :--- | :--- |
 | `policy.policy_version` | `integer` | Changes whenever any other `policy` field changes. |
 | `policy.alpha` | `number` | Weight `α` of the global bandit, in `[0, 1]`. |
-| `policy.min_probability` | `number` | Lower clamp for `π`, in `[0, 0.5]`. |
-| `policy.max_probability` | `number` | Upper clamp for `π`, in `[0.5, 1]`. |
+| `policy.min_probability` | `number` | Lower clamp for `π`, in `[0, 0.5]`. The study uses `0.1`. |
+| `policy.max_probability` | `number` | Upper clamp for `π`, in `[0.5, 1]`. The study uses `0.9`. |
 | `policy.noise_variance` | `number` | `σ²`, greater than 0. |
 | `policy.features.app_types` | `string[]` | Categories that get a one-hot column, in column order. |
-| `policy.features.continuous_duration.mean` | `number` | Centering for `continuous_duration`. |
-| `policy.features.continuous_duration.scale` | `number` | Scaling for `continuous_duration`, greater than 0. |
-| `policy.reward.*` | `number` | Weights of the reward value `R`. |
+| `policy.reward.screen_locked` / `.app_closed` / `.time_to_close` | `number` | Weights of the reward value `R`: non-negative, summing to 1. |
 | `global` | `Bandit` | The global bandit. Always present. |
 | `participant` | `Bandit` \| `null` | This participant's bandit, or `null` if they don't have one yet. |
 
@@ -459,7 +471,7 @@ The current bandits, including every observation in the request.
 | `precision` | `number[][]` | `Λ`, `p` rows of `p` numbers, symmetric positive-definite. |
 | `eta` | `number[]` | `η = Λμ`, `p` numbers. |
 
-`p` must equal `2 · (len(policy.features.app_types) + 2) + 2`. The phone treats a response where it doesn't as a failed sync.
+`p` must equal `2 · (len(policy.features.app_types) + 1) + 2`. The phone treats a response where it doesn't as a failed sync.
 
 #### HTTP Status Codes
 | Code | Reason | Description |
@@ -513,7 +525,7 @@ Triggered when the participant accepts the Informed Consent agreement upon first
 
 Triggered when the participant confirms data deletion from the Settings screen. At the same time the app withdraws consent, stops data collection, cancels any requests still queued, and erases study data on the device, **including its local copies of the bandits and its pending observations**. No further data is sent for this device until a new `/consent` (which is always sent after the deletion request).
 
-The backend deletes the participant's bandit along with the rest of their data. Whether their past rewards are also removed from the global bandit is a study policy decision; with natural parameters it is possible by subtracting each of their applied observations (`Λ ← Λ − x xᵀ/σ²`, `η ← η − x R/σ²`).
+The backend deletes the participant's bandit along with the rest of their data. Rewards already applied to the global bandit stay in it.
 
 * **HTTP Verb**: `POST`
 * **Path**: `/participant/delete`
