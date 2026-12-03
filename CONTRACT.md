@@ -192,7 +192,7 @@ x = x(s, 1) = [1, 1, 0, 1, 1, 1, 0, 1]
 
 ### Phone-side bookkeeping (informative)
 
-The phone keeps the last bandits it downloaded plus a list of **pending observations**: contexts whose decision was made locally, or whose reward could not be delivered to `/reward`. Its local bandits are always the downloaded bandits with the rewards of the pending observations applied on top. When new bandits are downloaded, the phone replaces its copies and re-applies the rewards of the observations still pending. Observations are removed once a `/bandit/sync` containing them is accepted. A sync made while a context's reward window is still running doesn't include that context; it goes in a later sync.
+The phone keeps the last bandits it downloaded plus a list of **pending observations**: contexts whose decision was made locally, or whose reward could not be delivered to `/reward`. Its local bandits are always the downloaded bandits with the rewards of the pending observations applied on top. When new bandits are downloaded, the phone replaces its copies and re-applies the rewards of the observations still pending. Observations leave the pending list once a `/bandit/sync` containing them is accepted (the phone keeps them for 7 days as a local log). A sync made while a context's reward window is still running doesn't include that context; it goes in a later sync.
 
 If `policy.policy_version` changes (for example a new `app_types` list, which changes `p`), the phone drops its old copies. Pending observations keep their raw fields, so they are re-encoded under the new policy.
 
