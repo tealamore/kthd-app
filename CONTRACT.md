@@ -24,8 +24,7 @@ All HTTP requests sent by the mobile app automatically include the following HTT
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `/decision` | `POST` | Ask the backend whether to notify for a context | Direct | `DecisionPayload` | `DecisionResponse` |
 | `/reward` | `POST` | Report the reward for a context the backend decided | Direct | `RewardPayload` | `RewardResponse` |
-| `/bandit` | `GET` | Download the current bandits for this participant | Direct | — | `Bandits` |
-| `/bandit/sync` | `POST` | Upload observations the phone handled offline; download the updated bandits | Queued | `BanditSyncPayload` | `Bandits` |
+| `/bandit/sync` | `POST` | Upload any observations the phone handled offline and download the current bandits | Direct | `BanditSyncPayload` | `Bandits` |
 | `/consent` | `POST` | Record participant informed consent agreement | Queued | `ConsentPayload` | `ConsentResponse` |
 | `/participant/delete` | `POST` | Request deletion of all backend data for a participant ID | Queued | `DeleteParticipantPayload` | `DeleteParticipantResponse` |
 | `/error` | `POST` | Report a non-2xx response the app received, so developers can be alerted | Queued | `ErrorReportPayload` | `ErrorReportResponse` |
@@ -36,25 +35,27 @@ All HTTP requests sent by the mobile app automatically include the following HTT
 
 ## Delivery & Retry Semantics
 
-### Direct requests (`/decision`, `/reward`, `GET /bandit`)
+### Direct requests (`/decision`, `/reward`, `/bandit/sync`)
 
-Direct requests are sent immediately, outside the queue, and are **never retried**. If one fails, the phone falls back to its local bandits:
+Direct requests are sent immediately, outside the queue, and a failed request is **never resent**. If one fails, the phone falls back to its local bandits:
 
 | Request | Phone timeout | On failure (network error, timeout or any non-2xx) |
 | :--- | :--- | :--- |
 | `POST /decision` | 3 s for the whole call | The phone makes the decision locally (see *Local decisions*). |
 | `POST /reward` | 10 s | The phone applies the reward to its local bandits and uploads it later through `/bandit/sync`. |
-| `GET /bandit` | 10 s | The phone keeps the bandits it already has. |
+| `POST /bandit/sync` | 10 s | The phone keeps the bandits and pending observations it already has; they go in the next sync. |
 
 A response that arrives after the phone's timeout is ignored. The backend must therefore expect that a decision it returned may never have been seen by the phone. In that case the phone's own decision for the same `context_id` arrives later through `/bandit/sync` and takes precedence (see `/bandit/sync`).
 
-After every successful `/decision` or `/reward`, the phone requests fresh bandits: with `POST /bandit/sync` if it has observations waiting to be uploaded, otherwise with `GET /bandit`.
+After every successful `/decision` or `/reward`, the phone sends `/bandit/sync`.
 
-### Queued requests (`/bandit/sync`, `/consent`, `/participant/delete`, `/error`)
+Direct requests are not ordered behind queued ones, so a `/decision` or `/bandit/sync` can reach the backend before a queued `/consent` from the same device. The phone only makes decisions after the participant has consented locally.
+
+### Queued requests (`/consent`, `/participant/delete`, `/error`)
 
 The app persists every queued request in a local queue before sending it, so requests survive being offline and the app being closed.
 
-* **Order**: requests are sent strictly in the order they were created. A request is never sent before an older one (e.g. a `/bandit/sync` is never sent before the `/consent` it follows; a new `/consent` is never sent before a pending `/participant/delete`).
+* **Order**: requests are sent strictly in the order they were created. A request is never sent before an older one (e.g. a new `/consent` is never sent before a pending `/participant/delete`).
 * **Retried**: network failures, timeouts, `5xx`, `408` and `429`. Retried with exponential backoff, in the background, until accepted. While the oldest request is being retried, newer requests wait behind it.
 * **Not retried**: any other non-`2xx` response (e.g. `400`). The request is dropped and reported to `/error`.
 * **Deletion first**: a participant data deletion wipes every request still queued on the device, so `/participant/delete` is sent immediately and is never held up by older requests that are failing.
@@ -178,7 +179,7 @@ With no participant bandit, the same context gives `m/√v = 0.65/√1.625 = 0.5
 
 ### Phone-side bookkeeping (informative)
 
-The phone keeps the last bandits it downloaded plus a list of **pending observations**: contexts whose decision was made locally, or whose reward could not be delivered to `/reward`. Its local bandits are always the downloaded bandits with the rewards of the pending observations applied on top. When new bandits are downloaded, the phone replaces its copies and re-applies the rewards of the observations still pending. Observations are removed once a `/bandit/sync` containing them is accepted.
+The phone keeps the last bandits it downloaded plus a list of **pending observations**: contexts whose decision was made locally, or whose reward could not be delivered to `/reward`. Its local bandits are always the downloaded bandits with the rewards of the pending observations applied on top. When new bandits are downloaded, the phone replaces its copies and re-applies the rewards of the observations still pending. Observations are removed once a `/bandit/sync` containing them is accepted. A sync made while a context's reward window is still running doesn't include that context; it goes in a later sync.
 
 If `policy.policy_version` changes (for example a new `app_types` list, which changes `p`), the phone drops its old copies. Pending observations keep their raw fields, so they are re-encoded under the new policy.
 
@@ -298,16 +299,111 @@ If the request fails, the phone applies the reward to its local bandits and uplo
 
 ---
 
-### 3. Download Bandits
+### 3. Sync Bandits
 
-Sent directly after a successful `/decision` or `/reward` when the phone has no pending observations. Returns everything the phone needs to make decisions locally.
+The single bandit call. It uploads the observations the phone handled offline (if any) and its local copies of the bandits (if any), and returns everything the phone needs to make decisions locally. With no pending observations it is simply a download.
 
-* **HTTP Verb**: `GET`
-* **Path**: `/bandit`
+Sent directly, never through the queue:
 
-The participant is identified by the `X-Device-ID` header.
+* after every successful `/decision` or `/reward`;
+* by a background job whenever the network is available and the phone has pending observations, with exponential backoff until one is accepted.
+
+If it fails, the phone keeps its current bandits and its pending observations, which go in the next sync. Every attempt is a new request built from the phone's state at that moment, with its own `Idempotency-Key`, so an observation can arrive in more than one request (see *Backend processing*).
+
+* **HTTP Verb**: `POST`
+* **Path**: `/bandit/sync`
+
+#### Request Body (`application/json`)
+```json
+{
+  "device_id": "8f3a21b4c5e67890",
+  "observations": [
+    {
+      "context_id": "6b1f0c2e-8d4a-4b7e-9f3c-2a5d8e1b7c90",
+      "task_id": 101,
+      "app_type": "SOCIAL",
+      "continuous_duration": 64,
+      "focused_task": true,
+      "switch_count": 3,
+      "timestamp": 1700000000000,
+      "decision": {
+        "source": "local",
+        "notify": true,
+        "probability": 0.5636,
+        "global_version": 42,
+        "participant_version": 7
+      },
+      "reward": {
+        "screen_locked": true,
+        "app_closed": true,
+        "time_to_close": 45
+      }
+    }
+  ],
+  "local_bandits": {
+    "policy_version": 1,
+    "global": {
+      "base_version": 42,
+      "precision": [["... p rows of p numbers ..."]],
+      "eta": ["... p numbers ..."]
+    },
+    "participant": {
+      "base_version": 7,
+      "precision": [["... p rows of p numbers ..."]],
+      "eta": ["... p numbers ..."]
+    }
+  }
+}
+```
+
+A plain download, from a phone with no pending observations:
+
+```json
+{
+  "device_id": "8f3a21b4c5e67890",
+  "observations": [],
+  "local_bandits": null
+}
+```
+
+#### Request Schema
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `device_id` | `string` | Yes | Unique Participant Android ID |
+| `observations` | `Observation[]` | Yes | Every pending observation whose 5-minute reward window is over, oldest first. Empty if there are none. |
+| `local_bandits` | `object` \| `null` | Yes | The phone's local bandits, for verification only (see below). `null` if `observations` is empty or the phone has no bandits. |
+| `local_bandits.policy_version` | `integer` | Yes | Policy the local bandits were built under. |
+| `local_bandits.global` / `.participant` | `object` \| `null` | Yes | Local copy, with `base_version` = the `version` it was downloaded as, and `precision`/`eta` after the phone's local updates. `participant` is `null` if the phone has no participant bandit. |
+
+`Observation`:
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `context_id`, `task_id`, `app_type`, `continuous_duration`, `focused_task`, `switch_count`, `timestamp` | | Yes | As in `/decision`. |
+| `decision.source` | `string` | Yes | `"local"` if the phone made the decision, `"backend"` if it came from `/decision`. |
+| `decision.notify` | `boolean` | Yes | Whether the participant was notified. |
+| `decision.probability` | `number` | Yes | `π` the decision was drawn with (`0.5` if the phone had no bandits). |
+| `decision.global_version` | `integer` \| `null` | Yes | Global bandit version used (the downloaded `version` the local copy was based on), `null` if none. |
+| `decision.participant_version` | `integer` \| `null` | Yes | Participant bandit version used, `null` if none. |
+| `reward` | `object` \| `null` | Yes | Reward fields as in `/reward`, or `null` if no reward was observed (e.g. the task ended or the app was stopped during the 5-minute window). |
+
+#### Backend processing
+
+For each observation, in order:
+
+1. If the backend has no record of `context_id`, store the context and decision.
+2. If it has a record from `/decision` but the observation's `decision.source` is `"local"`, the phone never received the backend's decision: replace the stored decision with the observation's, and mark the backend's as not delivered.
+3. If `reward` is not `null` and no reward has been applied for `context_id`, store it and apply it to the global bandit and the participant's bandit (creating the participant's bandit from the prior if needed), as in *Update*.
+4. Otherwise skip it: it is a duplicate.
+
+Then return the current bandits.
+
+The backend learns from `observations`, **not** from `local_bandits`. The local copies can't be merged safely on their own: they would count a reward twice if a `/reward` timed out after the backend processed it, and they can't tell the backend which rewards they contain. They let the backend check the phone's arithmetic: each copy should equal that bandit at `base_version` with the rewards in `observations` applied (under the request's `policy_version`). A mismatch should be logged for developers but must not fail the request.
 
 #### Response Body (`200 OK`) — `Bandits`
+
+The current bandits, including every observation in the request.
+
 ```json
 {
   "policy": {
@@ -363,114 +459,18 @@ The participant is identified by the `X-Device-ID` header.
 | `precision` | `number[][]` | `Λ`, `p` rows of `p` numbers, symmetric positive-definite. |
 | `eta` | `number[]` | `η = Λμ`, `p` numbers. |
 
-`p` must equal `2 · (len(policy.features.app_types) + 2) + 2`. The phone rejects a response where it doesn't.
+`p` must equal `2 · (len(policy.features.app_types) + 2) + 2`. The phone treats a response where it doesn't as a failed sync.
 
 #### HTTP Status Codes
 | Code | Reason | Description |
 | :--- | :--- | :--- |
-| `200 OK` | Success | Bandits returned. |
-| `500 Internal Server Error` | Server Error | The phone keeps its current bandits and reports to `/error`. |
+| `200 OK` | Success | Observations processed; bandits returned. The phone removes the observations it sent from its pending list. |
+| `400 Bad Request` | Client Error | Malformed request. The phone keeps its observations and reports to `/error`. |
+| `500 Internal Server Error` | Server Error | The phone keeps its observations, reports to `/error`, and tries again later. |
 
 ---
 
-### 4. Sync Bandits
-
-Queued and retried. Sent when the phone has pending observations: after its next successful `/decision` or `/reward`, and when connectivity returns. Uploads the observations the phone handled offline and its local copies of the bandits, and returns the updated bandits.
-
-* **HTTP Verb**: `POST`
-* **Path**: `/bandit/sync`
-
-#### Request Body (`application/json`)
-```json
-{
-  "device_id": "8f3a21b4c5e67890",
-  "observations": [
-    {
-      "context_id": "6b1f0c2e-8d4a-4b7e-9f3c-2a5d8e1b7c90",
-      "task_id": 101,
-      "app_type": "SOCIAL",
-      "continuous_duration": 64,
-      "focused_task": true,
-      "switch_count": 3,
-      "timestamp": 1700000000000,
-      "decision": {
-        "source": "local",
-        "notify": true,
-        "probability": 0.5636,
-        "global_version": 42,
-        "participant_version": 7
-      },
-      "reward": {
-        "screen_locked": true,
-        "app_closed": true,
-        "time_to_close": 45
-      }
-    }
-  ],
-  "local_bandits": {
-    "policy_version": 1,
-    "global": {
-      "base_version": 42,
-      "precision": [["... p rows of p numbers ..."]],
-      "eta": ["... p numbers ..."]
-    },
-    "participant": {
-      "base_version": 7,
-      "precision": [["... p rows of p numbers ..."]],
-      "eta": ["... p numbers ..."]
-    }
-  }
-}
-```
-
-#### Request Schema
-| Field | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `device_id` | `string` | Yes | Unique Participant Android ID |
-| `observations` | `Observation[]` | Yes | Every pending observation the phone had when the request was created whose 5-minute reward window is over, oldest first. At least one. |
-| `local_bandits` | `object` \| `null` | Yes | The phone's local bandits when the request was created, or `null` if it has none. For verification only (see below). |
-| `local_bandits.policy_version` | `integer` | Yes | Policy the local bandits were built under. |
-| `local_bandits.global` / `.participant` | `object` \| `null` | Yes | Local copy, with `base_version` = the `version` it was downloaded as, and `precision`/`eta` after the phone's local updates. `participant` is `null` if the phone has no participant bandit. |
-
-`Observation`:
-
-| Field | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `context_id`, `task_id`, `app_type`, `continuous_duration`, `focused_task`, `switch_count`, `timestamp` | | Yes | As in `/decision`. |
-| `decision.source` | `string` | Yes | `"local"` if the phone made the decision, `"backend"` if it came from `/decision`. |
-| `decision.notify` | `boolean` | Yes | Whether the participant was notified. |
-| `decision.probability` | `number` | Yes | `π` the decision was drawn with (`0.5` if the phone had no bandits). |
-| `decision.global_version` | `integer` \| `null` | Yes | Global bandit version used (the downloaded `version` the local copy was based on), `null` if none. |
-| `decision.participant_version` | `integer` \| `null` | Yes | Participant bandit version used, `null` if none. |
-| `reward` | `object` \| `null` | Yes | Reward fields as in `/reward`, or `null` if no reward was observed (e.g. the task ended or the app was stopped during the 5-minute window). |
-
-#### Backend processing
-
-For each observation, in order:
-
-1. If the backend has no record of `context_id`, store the context and decision.
-2. If it has a record from `/decision` but the observation's `decision.source` is `"local"`, the phone never received the backend's decision: replace the stored decision with the observation's, and mark the backend's as not delivered.
-3. If `reward` is not `null` and no reward has been applied for `context_id`, store it and apply it to the global bandit and the participant's bandit (creating the participant's bandit from the prior if needed), as in *Update*.
-4. Otherwise skip it: it is a duplicate.
-
-The backend learns from `observations`, **not** from `local_bandits`. The local copies can't be merged safely on their own: they would count a reward twice if a `/reward` timed out after the backend processed it, and they can't tell the backend which rewards they contain. They let the backend check the phone's arithmetic: each copy should equal that bandit at `base_version` with the rewards in `observations` applied (under the request's `policy_version`). A mismatch should be logged for developers but must not fail the request.
-
-An observation may be sent in more than one `/bandit/sync` request. Steps 1–4 make this safe.
-
-#### Response Body (`200 OK`)
-
-A `Bandits` object, as in `GET /bandit`, that includes every observation in the request.
-
-#### HTTP Status Codes
-| Code | Reason | Description |
-| :--- | :--- | :--- |
-| `200 OK` | Success | Observations processed; bandits returned. |
-| `400 Bad Request` | Client Error | Malformed request. Dropped by the app and reported to `/error`. |
-| `500 Internal Server Error` | Server Error | The app retries. |
-
----
-
-### 5. Record Informed Consent
+### 4. Record Informed Consent
 
 Triggered when the participant accepts the Informed Consent agreement upon first opening the app, or during background retries if offline.
 
@@ -509,7 +509,7 @@ Triggered when the participant accepts the Informed Consent agreement upon first
 
 ---
 
-### 6. Delete Participant Data
+### 5. Delete Participant Data
 
 Triggered when the participant confirms data deletion from the Settings screen. At the same time the app withdraws consent, stops data collection, cancels any requests still queued, and erases study data on the device, **including its local copies of the bandits and its pending observations**. No further data is sent for this device until a new `/consent` (which is always sent after the deletion request).
 
@@ -546,13 +546,13 @@ The backend deletes the participant's bandit along with the rest of their data. 
 
 ---
 
-### 7. Report Error
+### 6. Report Error
 
 Sent automatically when another request receives a non-`2xx` response:
 
 * every non-retryable response (e.g. `4xx`) to a queued request: the original request is dropped;
 * the first retryable response (`5xx`, `408`, `429`) for a given queued request; later retries of the same request are not reported again;
-* every non-`2xx` response to a direct request (`/decision`, `/reward`, `GET /bandit`). Direct requests are never retried, so `will_retry` is always `false` for them.
+* every non-`2xx` response to a direct request (`/decision`, `/reward`, `/bandit/sync`). A failed direct request is never resent, so `will_retry` is always `false` for them.
 
 Network failures and timeouts have no response and are not reported. Failures of `/error` itself are never reported. Error reports are queued and retried like any other queued request.
 
@@ -581,14 +581,14 @@ Network failures and timeouts have no response and are not reported. Failures of
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | `device_id` | `string` | Yes | Unique Participant Android ID |
-| `request_type` | `string` | Yes | One of `DECISION`, `REWARD`, `BANDIT_FETCH`, `BANDIT_SYNC`, `CONSENT`, `DELETE_PARTICIPANT` |
+| `request_type` | `string` | Yes | One of `DECISION`, `REWARD`, `BANDIT_SYNC`, `CONSENT`, `DELETE_PARTICIPANT` |
 | `endpoint` | `string` | Yes | HTTP verb and path of the failed request, e.g. `POST /reward` |
 | `idempotency_key` | `string` | Yes | `Idempotency-Key` of the failed request (the error report itself is sent with its own key) |
 | `http_status` | `integer` | No | HTTP status code received (`null` if the failure was not an HTTP response, e.g. an unparseable body) |
 | `error_type` | `string` | Yes | Client-side exception class name |
 | `error_message` | `string` | No | Client-side exception message |
 | `response_body` | `string` | No | Response body received, truncated to 2000 characters |
-| `request_body` | `string` | Yes | JSON body of the failed request (empty for `GET /bandit`) |
+| `request_body` | `string` | Yes | JSON body of the failed request |
 | `attempts` | `integer` | Yes | Number of times the request has been attempted, including this one (always `1` for direct requests) |
 | `will_retry` | `boolean` | Yes | Whether the app will retry the original request |
 | `occurred_at_utc` | `string` | Yes | ISO-8601 UTC timestamp of the failure |
