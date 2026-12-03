@@ -2,8 +2,70 @@ package com.tealamore.kthd.network
 
 import com.google.gson.annotations.SerializedName
 
-data class ContextResponse(
-    @SerializedName("notify") val notify: Boolean
+/** Body of `POST /decision`. */
+data class DecisionPayload(
+    @SerializedName("context_id") val contextId: String,
+    @SerializedName("task_id") val taskId: Long,
+    @SerializedName("device_id") val deviceId: String,
+    @SerializedName("app_type") val appType: String,
+    @SerializedName("continuous_duration") val continuousDuration: Long,
+    @SerializedName("focused_task") val focusedTask: Boolean,
+    @SerializedName("switch_count") val switchCount: Int,
+    @SerializedName("timestamp") val timestamp: Long
+)
+
+data class DecisionResponse(
+    @SerializedName("notify") val notify: Boolean,
+    @SerializedName("probability") val probability: Double,
+    @SerializedName("global_version") val globalVersion: Long?,
+    @SerializedName("participant_version") val participantVersion: Long?
+)
+
+/** Body of `POST /bandit/sync`. */
+data class BanditSyncPayload(
+    @SerializedName("device_id") val deviceId: String,
+    @SerializedName("observations") val observations: List<ObservationPayload>,
+    @SerializedName("local_bandits") val localBandits: LocalBanditsPayload?
+)
+
+data class ObservationPayload(
+    @SerializedName("context_id") val contextId: String,
+    @SerializedName("task_id") val taskId: Long,
+    @SerializedName("app_type") val appType: String,
+    @SerializedName("continuous_duration") val continuousDuration: Long,
+    @SerializedName("focused_task") val focusedTask: Boolean,
+    @SerializedName("switch_count") val switchCount: Int,
+    @SerializedName("timestamp") val timestamp: Long,
+    @SerializedName("decision") val decision: DecisionRecord,
+    @SerializedName("reward") val reward: RewardRecord?
+)
+
+data class DecisionRecord(
+    /** `"local"` or `"backend"`. */
+    @SerializedName("source") val source: String,
+    @SerializedName("notify") val notify: Boolean,
+    @SerializedName("probability") val probability: Double,
+    @SerializedName("global_version") val globalVersion: Long?,
+    @SerializedName("participant_version") val participantVersion: Long?
+)
+
+data class RewardRecord(
+    @SerializedName("screen_locked") val screenLocked: Boolean,
+    @SerializedName("app_closed") val appClosed: Boolean,
+    @SerializedName("time_to_close") val timeToClose: Int
+)
+
+/** The phone's local bandits, sent with a sync so the backend can check the phone's arithmetic. */
+data class LocalBanditsPayload(
+    @SerializedName("policy_version") val policyVersion: Long,
+    @SerializedName("global") val global: LocalBanditPayload?,
+    @SerializedName("participant") val participant: LocalBanditPayload?
+)
+
+data class LocalBanditPayload(
+    @SerializedName("base_version") val baseVersion: Long,
+    @SerializedName("precision") val precision: List<List<Double>>,
+    @SerializedName("eta") val eta: List<Double>
 )
 
 data class ConsentPayload(
@@ -18,7 +80,7 @@ data class ConsentResponse(
 
 data class RewardPayload(
     @SerializedName("device_id") val deviceId: String,
-    @SerializedName("context_id") val contextId: Long,
+    @SerializedName("context_id") val contextId: String,
     @SerializedName("task_id") val taskId: Long,
     @SerializedName("screen_locked") val screenLocked: Boolean,
     @SerializedName("app_closed") val appClosed: Boolean,

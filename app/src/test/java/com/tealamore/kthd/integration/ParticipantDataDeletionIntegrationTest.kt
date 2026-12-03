@@ -8,7 +8,14 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.google.gson.Gson
 import com.tealamore.kthd.data.AppDatabase
-import com.tealamore.kthd.data.ContextPayload
+import com.tealamore.kthd.bandit.ContextInput
+import com.tealamore.kthd.bandit.ContractExample
+import com.tealamore.kthd.bandit.FakeBanditBackend
+import com.tealamore.kthd.bandit.ResilientBandit
+import com.tealamore.kthd.bandit.observation
+import com.tealamore.kthd.data.BanditSnapshot
+import com.tealamore.kthd.data.ObservationStatus
+import com.tealamore.kthd.network.DecisionResponse
 import com.tealamore.kthd.data.RequestType
 import com.tealamore.kthd.data.SyncStatus
 import com.tealamore.kthd.data.Task
@@ -19,11 +26,11 @@ import com.tealamore.kthd.network.DeleteParticipantPayload
 import com.tealamore.kthd.network.DeleteParticipantResponse
 import com.tealamore.kthd.network.FakeTaskApiService
 import com.tealamore.kthd.network.RequestSyncManager
-import com.tealamore.kthd.network.RewardPayload
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -56,15 +63,14 @@ class ParticipantDataDeletionIntegrationTest {
     }
 
     private fun seedStudyData() = runBlocking {
-        val taskId = db.taskDao().insert(Task(label = "Write essay"))
-        val ctx = ContextPayload(taskId = taskId, deviceId = "dev", appType = "Social", continuousDuration = 60, switchCount = 1)
-        val ctxId = db.contextPayloadDao().insert(ctx)
-        RequestSyncManager.enqueueContext(context, ctx.copy(id = ctxId), db = db, triggerSync = false)
-        RequestSyncManager.enqueueReward(
-            context,
-            RewardPayload("dev", ctxId, taskId, screenLocked = false, appClosed = true, timeToClose = 12),
-            db = db,
-            triggerSync = false
+        db.taskDao().insert(Task(label = "Write essay"))
+        db.observationDao().insert(observation(contextId = "offline-1"))
+        db.observationDao().insert(observation(contextId = "offline-2", status = ObservationStatus.AWAITING_REWARD))
+        db.banditSnapshotDao().save(
+            BanditSnapshot(banditsJson = Gson().toJson(ContractExample.bandits), receivedAt = 0L)
+        )
+        RequestSyncManager.enqueueConsent(
+            context, ConsentPayload("dev", true, "2026-11-18T12:00:00Z"), db = db, triggerSync = false
         )
     }
 
@@ -75,11 +81,12 @@ class ParticipantDataDeletionIntegrationTest {
         ParticipantDataDeletion.deleteAllData(context, db, triggerSync = false)
 
         assertFalse(ConsentManager.hasConsented(context))
-        assertTrue(db.contextPayloadDao().getAllPayloads().isEmpty())
+        assertTrue("Unsynced observations are wiped", db.observationDao().getAll().isEmpty())
+        assertNull("The local copies of the bandits are wiped", db.banditSnapshotDao().get())
         assertEquals(null, db.taskDao().getActiveTask())
 
         val queued = db.pendingRequestDao().getAllRequests()
-        assertEquals("Awaiting context/reward requests must be cancelled", 1, queued.size)
+        assertEquals("Queued requests must be cancelled", 1, queued.size)
         assertEquals(RequestType.DELETE_PARTICIPANT, queued[0].requestType)
         val payload = Gson().fromJson(queued[0].payloadJson, DeleteParticipantPayload::class.java)
         assertEquals(ApiClient.getDeviceId(context), payload.deviceId)
@@ -94,11 +101,18 @@ class ParticipantDataDeletionIntegrationTest {
     }
 
     @Test
-    fun noStudyDataCanBeQueuedAfterDeletion() = runBlocking {
+    fun noDecisionsAreMadeOrSentAfterDeletion() = runBlocking {
         ParticipantDataDeletion.deleteAllData(context, db, triggerSync = false)
 
-        val ctx = ContextPayload(taskId = 1, deviceId = "dev", appType = "Social", continuousDuration = 60, switchCount = 1)
-        assertEquals(-1L, RequestSyncManager.enqueueContext(context, ctx, db = db, triggerSync = false))
+        val backend = FakeBanditBackend().apply {
+            onDecision = { DecisionResponse(true, 0.7, 1, 1) }
+        }
+        val bandit = ResilientBandit(context, db, api = { backend }, triggerQueueSync = false, scheduleBackgroundSync = {})
+        val decision = bandit.decide(ContextInput(1, "SOCIAL", 60, false, 1))
+
+        assertNull(decision)
+        assertTrue(backend.decisions.isEmpty())
+        assertTrue(db.observationDao().getAll().isEmpty())
         assertEquals(1, db.pendingRequestDao().getAllRequests().size)
     }
 

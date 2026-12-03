@@ -16,10 +16,11 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.tealamore.kthd.bandit.AppCategory
+import com.tealamore.kthd.bandit.ContextInput
+import com.tealamore.kthd.bandit.ResilientBandit
 import com.tealamore.kthd.data.AppDatabase
-import com.tealamore.kthd.data.ContextPayload
 import com.tealamore.kthd.network.ApiClient
-import com.tealamore.kthd.network.RequestSyncManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,26 +40,6 @@ class TaskForegroundService : Service() {
     private var thresholdTriggered = false
     private var currentTaskId: Long = -1
     private var appSwitchCount = 0
-
-    // Reward monitoring starts only once the backend has responded to the context request.
-    private val contextResponseHandler = ContextResponseHandler(
-        showNotification = { pending -> showThresholdNotification(pending.appName) },
-        startRewardMonitoring = { pending ->
-            startRewardMonitoring(
-                targetPackage = pending.targetPackage,
-                contextId = pending.contextId,
-                taskId = pending.taskId,
-                deviceId = pending.deviceId
-            )
-        }
-    )
-
-    override fun onCreate() {
-        super.onCreate()
-        serviceScope.launch {
-            RequestSyncManager.contextResponses.collect { contextResponseHandler.onResponse(it) }
-        }
-    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
@@ -102,7 +83,6 @@ class TaskForegroundService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        contextResponseHandler.clear()
         serviceJob.cancel()
     }
 
@@ -195,13 +175,14 @@ class TaskForegroundService : Service() {
     }
 
     private fun triggerThresholdAction(pkg: String, durationSec: Long) {
+        // The category title is shown to the participant; the stable category name is the
+        // model feature sent to the backend.
+        var appType = AppCategory.UNDEFINED
         val appName = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val pm = packageManager
-                val info = pm.getApplicationInfo(pkg, 0)
-                val title = ApplicationInfo.getCategoryTitle(this, info.category)
-                Log.d("TaskForegroundService", "Title: ${title}, category: ${info.category}, info: ${info.toString()}")
-                title as String
+                val info = packageManager.getApplicationInfo(pkg, 0)
+                appType = AppCategory.name(info.category)
+                ApplicationInfo.getCategoryTitle(this, info.category)?.toString() ?: pkg
             } else {
                 pkg
             }
@@ -209,46 +190,33 @@ class TaskForegroundService : Service() {
             Log.d("TaskForegroundService", "exception thrown: $e")
             pkg
         }
-        
-        Log.d("TaskForegroundService", "${THRESHOLD_DURATION/60}-minute threshold hit for $appName ($pkg)")
-        
+
+        Log.d("TaskForegroundService", "${THRESHOLD_DURATION/60}-minute threshold hit for $appName ($pkg, $appType)")
+
+        val taskId = currentTaskId
+        val switchCount = appSwitchCount
         serviceScope.launch {
             if (!ConsentManager.hasConsented(applicationContext)) return@launch
 
             ApiClient.init(applicationContext)
-            val deviceId = ApiClient.getDeviceId(applicationContext)
-            val payload = ContextPayload(
-                taskId = currentTaskId,
-                deviceId = deviceId,
-                appType = appName,
-                continuousDuration = durationSec,
-                switchCount = appSwitchCount
-            )
-            
-            val db = AppDatabase.getDatabase(applicationContext)
-            val dao = db.contextPayloadDao()
-            val payloadId = dao.insert(payload)
-            
-            contextResponseHandler.register(
-                ContextResponseHandler.PendingContext(
-                    contextId = payloadId,
-                    taskId = currentTaskId,
-                    targetPackage = pkg,
-                    appName = appName,
-                    deviceId = deviceId
+            val focusedTask = AppDatabase.getDatabase(applicationContext).taskDao().getTaskById(taskId)?.focusedTask ?: false
+            val decision = ResilientBandit.get(applicationContext).decide(
+                ContextInput(
+                    taskId = taskId,
+                    appType = appType,
+                    continuousDuration = durationSec,
+                    focusedTask = focusedTask,
+                    switchCount = switchCount
                 )
-            )
-            val requestId = RequestSyncManager.enqueueContext(applicationContext, payload.copy(id = payloadId))
-            if (requestId < 0) contextResponseHandler.unregister(payloadId)
+            ) ?: return@launch
+
+            if (decision.notify) showThresholdNotification(appName)
+            // The reward is observed whether or not the participant was notified.
+            startRewardMonitoring(targetPackage = pkg, contextId = decision.contextId)
         }
     }
 
-    private fun startRewardMonitoring(
-        targetPackage: String,
-        contextId: Long,
-        taskId: Long,
-        deviceId: String
-    ) {
+    private fun startRewardMonitoring(targetPackage: String, contextId: String) {
         serviceScope.launch {
             val startTime = System.currentTimeMillis()
             val observationDurationMs = 5 * 60 * 1000L // 5 minutes
@@ -286,16 +254,12 @@ class TaskForegroundService : Service() {
                 delay(pollIntervalMs.milliseconds)
             }
 
-            val rewardPayload = com.tealamore.kthd.network.RewardPayload(
-                deviceId = deviceId,
+            ResilientBandit.get(applicationContext).onRewardObserved(
                 contextId = contextId,
-                taskId = taskId,
                 screenLocked = screenLockedEver,
                 appClosed = appClosedEver,
-                timeToClose = timeToCloseSec
+                timeToCloseSec = timeToCloseSec
             )
-
-            RequestSyncManager.enqueueReward(applicationContext, rewardPayload)
         }
     }
 

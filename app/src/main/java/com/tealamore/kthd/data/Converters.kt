@@ -32,4 +32,16 @@ class Converters {
     fun toRequestType(value: String): RequestType {
         return RequestType.valueOf(value)
     }
+
+    @TypeConverter
+    fun fromDecisionSource(source: DecisionSource): String = source.name
+
+    @TypeConverter
+    fun toDecisionSource(value: String): DecisionSource = DecisionSource.valueOf(value)
+
+    @TypeConverter
+    fun fromObservationStatus(status: ObservationStatus): String = status.name
+
+    @TypeConverter
+    fun toObservationStatus(value: String): ObservationStatus = ObservationStatus.valueOf(value)
 }

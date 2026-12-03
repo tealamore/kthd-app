@@ -91,7 +91,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:text="Context Payloads"
+            android:text="Observations"
             android:textSize="18sp"
             android:textStyle="bold" />
 
@@ -102,7 +102,7 @@
             android:layout_marginTop="8dp"
             android:fontFamily="monospace"
             android:textSize="12sp"
-            tools:text="[Payload 1, Payload 2]" />
+            tools:text="[Observation 1, Observation 2]" />
 
     </LinearLayout>
 </androidx.core.widget.NestedScrollView>

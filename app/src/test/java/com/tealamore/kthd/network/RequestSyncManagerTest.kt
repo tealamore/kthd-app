@@ -5,15 +5,10 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.tealamore.kthd.ConsentManager
 import com.tealamore.kthd.data.AppDatabase
-import com.tealamore.kthd.data.ContextPayload
 import com.tealamore.kthd.data.PendingRequestDao
 import com.tealamore.kthd.data.RequestType
 import com.tealamore.kthd.data.SyncStatus
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.async
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,16 +49,6 @@ class RequestSyncManagerTest {
 
     private fun consent(id: String = "test_dev") =
         ConsentPayload(deviceId = id, consented = true, consentTimeUtc = "2026-11-18T12:00:00Z")
-
-    private fun reward(contextId: Long = 1L) = RewardPayload(
-        deviceId = "test_dev", contextId = contextId, taskId = 1L,
-        screenLocked = false, appClosed = true, timeToClose = 30
-    )
-
-    private suspend fun insertContext(): ContextPayload {
-        val payload = ContextPayload(taskId = 1L, deviceId = "test_dev", appType = "Social", continuousDuration = 60, switchCount = 2)
-        return payload.copy(id = db.contextPayloadDao().insert(payload))
-    }
 
     /** Enqueue without starting a real background sync against the real backend. */
     private suspend fun enqueueConsent(payload: ConsentPayload = consent()) =
@@ -261,80 +246,26 @@ class RequestSyncManagerTest {
     // --- ordering ------------------------------------------------------------------------
 
     @Test
-    fun aRewardIsNeverSentBeforeItsContext() = runBlocking {
-        val ctx = insertContext()
-        RequestSyncManager.enqueueContext(context, ctx, db = db, triggerSync = false)
-        RequestSyncManager.enqueueReward(context, reward(ctx.id), db = db, triggerSync = false)
+    fun aNewerRequestIsNeverSentBeforeAnOlderOne() = runBlocking {
+        enqueueConsent(consent("first"))
+        enqueueConsent(consent("second"))
 
-        var contextUp = false
+        var backendUp = false
         val sent = mutableListOf<String>()
         val api = object : FakeTaskApiService() {
-            override suspend fun sendContext(payload: ContextPayload, idempotencyKey: String): ContextResponse {
-                if (!contextUp) throw IOException("offline")
-                sent += "context"
-                return ContextResponse(notify = false)
-            }
-            override suspend fun sendReward(payload: RewardPayload, idempotencyKey: String): RewardResponse {
-                sent += "reward"
-                return RewardResponse()
+            override suspend fun sendConsent(payload: ConsentPayload, idempotencyKey: String): ConsentResponse {
+                if (!backendUp && payload.deviceId == "first") throw IOException("offline")
+                sent += payload.deviceId
+                return ConsentResponse()
             }
         }
 
         process(api, baseDelayMs = 0L)
-        assertTrue("Reward must wait for its context", sent.isEmpty())
+        assertTrue("The second request must wait for the first", sent.isEmpty())
 
-        contextUp = true
+        backendUp = true
         assertEquals(SyncResult.Drained, process(api, baseDelayMs = 0L))
-        assertEquals(listOf("context", "reward"), sent)
-    }
-
-    // --- context responses ---------------------------------------------------------------
-
-    @Test
-    fun contextResponseIsPublishedWhetherOrNotItAsksForANotification() = runBlocking {
-        for (notify in listOf(true, false)) {
-            val ctx = insertContext()
-            RequestSyncManager.enqueueContext(context, ctx, db = db, triggerSync = false)
-
-            val event = async(start = CoroutineStart.UNDISPATCHED) {
-                RequestSyncManager.contextResponses.first { it.contextId == ctx.id }
-            }
-            val api = object : FakeTaskApiService() {
-                override suspend fun sendContext(payload: ContextPayload, idempotencyKey: String) = ContextResponse(notify = notify)
-            }
-            process(api)
-
-            assertEquals(ContextResponseEvent(ctx.id, ctx.taskId, notify), withTimeout(5_000) { event.await() })
-            assertEquals(SyncStatus.SYNCED, db.contextPayloadDao().getAllPayloads().first { it.id == ctx.id }.syncStatus)
-        }
-    }
-
-    @Test
-    fun rejectedContextIsMarkedRejectedLocally() = runBlocking {
-        val ctx = insertContext()
-        RequestSyncManager.enqueueContext(context, ctx, db = db, triggerSync = false)
-        val api = object : FakeTaskApiService() {
-            override suspend fun sendContext(payload: ContextPayload, idempotencyKey: String): ContextResponse = throw httpError(422)
-        }
-
-        process(api)
-
-        assertEquals(SyncStatus.REJECTED, db.contextPayloadDao().getAllPayloads().single().syncStatus)
-    }
-
-    // --- consent -------------------------------------------------------------------------
-
-    @Test
-    fun studyDataIsNotQueuedWithoutConsent() = runBlocking {
-        ConsentManager.setConsented(context, false)
-        val ctx = insertContext()
-
-        assertEquals(-1L, RequestSyncManager.enqueueContext(context, ctx, db = db, triggerSync = false))
-        assertEquals(-1L, RequestSyncManager.enqueueReward(context, reward(), db = db, triggerSync = false))
-        assertTrue(dao.getAllRequests().isEmpty())
-
-        // The consent request itself is always allowed.
-        assertTrue(enqueueConsent() > 0)
+        assertEquals(listOf("first", "second"), sent)
     }
 
     // --- deletion while a request is in flight -------------------------------------------
@@ -389,14 +320,13 @@ class RequestSyncManagerTest {
 
     @Test
     fun errorReportsIdentifyTheFailedRequestAndHaveTheirOwnKey() = runBlocking {
-        val ctx = insertContext()
-        val requestId = RequestSyncManager.enqueueContext(context, ctx, db = db, triggerSync = false)
+        val requestId = enqueueConsent()
         val failedKey = row(requestId).idempotencyKey
 
         var reportKey: String? = null
         val api = object : FakeTaskApiService() {
-            override suspend fun sendContext(payload: ContextPayload, idempotencyKey: String): ContextResponse =
-                throw httpError(400, """{"error":"bad app_type"}""")
+            override suspend fun sendConsent(payload: ConsentPayload, idempotencyKey: String): ConsentResponse =
+                throw httpError(400, """{"error":"bad timestamp"}""")
             override suspend fun reportError(payload: ErrorReportPayload, idempotencyKey: String): ErrorReportResponse {
                 reportKey = idempotencyKey
                 return super.reportError(payload, idempotencyKey)
@@ -406,10 +336,40 @@ class RequestSyncManagerTest {
         process(api)
 
         val report = api.errorReports.single()
-        assertEquals("POST /context", report.endpoint)
-        assertEquals("CONTEXT", report.requestType)
+        assertEquals("POST /consent", report.endpoint)
+        assertEquals("CONSENT", report.requestType)
         assertEquals(failedKey, report.idempotencyKey)
-        assertEquals("""{"error":"bad app_type"}""", report.responseBody)
+        assertEquals("""{"error":"bad timestamp"}""", report.responseBody)
         assertTrue(reportKey != null && reportKey != failedKey)
+    }
+
+    // --- direct requests -----------------------------------------------------------------
+
+    @Test
+    fun directFailuresAreReportedOnceAndNeverRetried() = runBlocking {
+        RequestSyncManager.reportDirectFailure(
+            context, "DECISION", "POST /decision", "key-decision", """{"context_id":"c1"}""",
+            httpError(500, """{"error":"boom"}"""), db = db, triggerSync = false
+        )
+        val api = FakeTaskApiService()
+
+        assertEquals(SyncResult.Drained, process(api))
+
+        val report = api.errorReports.single()
+        assertEquals("DECISION", report.requestType)
+        assertEquals("POST /decision", report.endpoint)
+        assertEquals("key-decision", report.idempotencyKey)
+        assertEquals(500, report.httpStatus)
+        assertEquals(1, report.attempts)
+        assertFalse(report.willRetry)
+        assertEquals("""{"context_id":"c1"}""", report.requestBody)
+    }
+
+    @Test
+    fun directNetworkFailuresAndTimeoutsAreNotReported() {
+        assertFalse(RequestSyncManager.shouldReportDirectFailure(IOException("offline")))
+        assertFalse(RequestSyncManager.shouldReportDirectFailure(SocketTimeoutException("timeout")))
+        assertTrue(RequestSyncManager.shouldReportDirectFailure(httpError(400)))
+        assertTrue(RequestSyncManager.shouldReportDirectFailure(IllegalStateException("bad body")))
     }
 }

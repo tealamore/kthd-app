@@ -10,9 +10,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkRequest
 import com.google.gson.Gson
-import com.tealamore.kthd.ConsentManager
 import com.tealamore.kthd.data.AppDatabase
-import com.tealamore.kthd.data.ContextPayload
 import com.tealamore.kthd.data.PendingRequest
 import com.tealamore.kthd.data.RequestType
 import com.tealamore.kthd.data.SyncStatus
@@ -20,9 +18,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -33,13 +28,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
-
-/** Emitted when the backend has answered a `POST /context` request. */
-data class ContextResponseEvent(
-    val contextId: Long,
-    val taskId: Long,
-    val notify: Boolean
-)
 
 /** Result of one pass over the request queue. */
 sealed class SyncResult {
@@ -54,7 +42,10 @@ sealed class SyncResult {
  * Persists outgoing backend requests in Room and sends them in order.
  *
  * - Requests are sent strictly first-in, first-out: a request is never sent before an older one
- *   (e.g. a reward before its context, or a new consent before a pending deletion).
+ *   (e.g. a new consent before a pending deletion).
+ * - Decisions, rewards and bandit syncs are not queued: they're sent directly by
+ *   [com.tealamore.kthd.bandit.ResilientBandit], which falls back to the local bandits instead of
+ *   retrying. Their non-2xx responses are reported through this queue ([reportDirectFailure]).
  * - Only one pass runs at a time, so a request is never sent twice by overlapping passes.
  * - Network failures, timeouts and 5xx/408/429 responses are retried with exponential backoff.
  *   Other failures (e.g. 4xx) are marked [SyncStatus.REJECTED] and never retried.
@@ -71,11 +62,6 @@ object RequestSyncManager {
     private val gson = Gson()
     private val syncScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val syncMutex = Mutex()
-
-    private val _contextResponses = MutableSharedFlow<ContextResponseEvent>(extraBufferCapacity = 64)
-
-    /** Backend responses to context requests. Reward monitoring starts from these. */
-    val contextResponses: SharedFlow<ContextResponseEvent> = _contextResponses.asSharedFlow()
 
     fun calculateBackoffDelay(
         attempts: Int,
@@ -103,22 +89,6 @@ object RequestSyncManager {
         triggerSync: Boolean = true
     ): Long = enqueueRequest(context, RequestType.CONSENT, gson.toJson(payload), db, triggerSync)
 
-    /** Returns the queued request id, or -1 if the participant has not consented. */
-    suspend fun enqueueContext(
-        context: Context,
-        payload: ContextPayload,
-        db: AppDatabase? = null,
-        triggerSync: Boolean = true
-    ): Long = enqueueRequest(context, RequestType.CONTEXT, gson.toJson(payload), db, triggerSync)
-
-    /** Returns the queued request id, or -1 if the participant has not consented. */
-    suspend fun enqueueReward(
-        context: Context,
-        payload: RewardPayload,
-        db: AppDatabase? = null,
-        triggerSync: Boolean = true
-    ): Long = enqueueRequest(context, RequestType.REWARD, gson.toJson(payload), db, triggerSync)
-
     /** Builds the queue entry for a participant data deletion request. */
     fun deleteParticipantRequest(payload: DeleteParticipantPayload): PendingRequest =
         PendingRequest(requestType = RequestType.DELETE_PARTICIPANT, payloadJson = gson.toJson(payload))
@@ -130,10 +100,6 @@ object RequestSyncManager {
         db: AppDatabase?,
         triggerSync: Boolean
     ): Long {
-        if (type.requiresConsent() && !ConsentManager.hasConsented(context)) {
-            Log.w(TAG, "Dropping $type request: participant has not consented")
-            return -1L
-        }
         val database = db ?: AppDatabase.getDatabase(context)
         val id = database.pendingRequestDao().insert(
             PendingRequest(requestType = type, payloadJson = payloadJson)
@@ -142,12 +108,8 @@ object RequestSyncManager {
         return id
     }
 
-    private fun RequestType.requiresConsent() =
-        this == RequestType.CONTEXT || this == RequestType.REWARD
-
     /**
-     * Attempts to send queued requests now, in-process (so time-sensitive context requests are
-     * answered quickly), and schedules a background retry that survives process death.
+     * Attempts to send queued requests now, in-process, and schedules a background retry that survives process death.
      */
     fun startSync(context: Context, db: AppDatabase? = null) {
         val appContext = context.applicationContext
@@ -206,7 +168,7 @@ object RequestSyncManager {
             }
 
             val error = try {
-                send(request, apiService, database)
+                send(request, apiService)
                 null
             } catch (e: CancellationException) {
                 throw e
@@ -233,9 +195,6 @@ object RequestSyncManager {
             pendingDao.update(failed)
             Log.e(TAG, "Request #${request.id} (${request.requestType}) failed, retryable=$retryable", error)
 
-            if (!retryable && request.requestType == RequestType.CONTEXT) {
-                markContextRejected(request, database)
-            }
             if (shouldReport(request, error, retryable)) {
                 enqueueErrorReport(context, failed, error, retryable, database)
             }
@@ -248,21 +207,11 @@ object RequestSyncManager {
         SyncResult.Drained
     }
 
-    private suspend fun send(request: PendingRequest, api: TaskApiService, database: AppDatabase) {
+    private suspend fun send(request: PendingRequest, api: TaskApiService) {
         val key = request.idempotencyKey
         when (request.requestType) {
             RequestType.CONSENT ->
                 api.sendConsent(gson.fromJson(request.payloadJson, ConsentPayload::class.java), key)
-            RequestType.CONTEXT -> {
-                val payload = gson.fromJson(request.payloadJson, ContextPayload::class.java)
-                val response = api.sendContext(payload, key)
-                if (payload.id != 0L) {
-                    database.contextPayloadDao().update(payload.copy(syncStatus = SyncStatus.SYNCED))
-                }
-                _contextResponses.emit(ContextResponseEvent(payload.id, payload.taskId, response.notify))
-            }
-            RequestType.REWARD ->
-                api.sendReward(gson.fromJson(request.payloadJson, RewardPayload::class.java), key)
             RequestType.DELETE_PARTICIPANT ->
                 api.deleteParticipantData(gson.fromJson(request.payloadJson, DeleteParticipantPayload::class.java), key)
             RequestType.ERROR_REPORT ->
@@ -273,17 +222,8 @@ object RequestSyncManager {
     /** The backend endpoint a request type is sent to, as reported in error reports. */
     fun endpointFor(type: RequestType): String = when (type) {
         RequestType.CONSENT -> "POST /consent"
-        RequestType.CONTEXT -> "POST /context"
-        RequestType.REWARD -> "POST /reward"
         RequestType.DELETE_PARTICIPANT -> "POST /participant/delete"
         RequestType.ERROR_REPORT -> "POST /error"
-    }
-
-    private suspend fun markContextRejected(request: PendingRequest, database: AppDatabase) {
-        val payload = runCatching { gson.fromJson(request.payloadJson, ContextPayload::class.java) }.getOrNull()
-        if (payload != null && payload.id != 0L) {
-            database.contextPayloadDao().update(payload.copy(syncStatus = SyncStatus.REJECTED))
-        }
     }
 
     /**
@@ -304,24 +244,64 @@ object RequestSyncManager {
         willRetry: Boolean,
         database: AppDatabase
     ) {
-        val http = error as? HttpException
-        val report = ErrorReportPayload(
-            deviceId = ApiClient.getDeviceId(context),
-            requestType = failed.requestType.name,
-            endpoint = endpointFor(failed.requestType),
-            idempotencyKey = failed.idempotencyKey,
-            httpStatus = http?.code(),
-            errorType = error.javaClass.simpleName,
-            errorMessage = error.message,
-            responseBody = http?.let { readErrorBody(it) },
-            requestBody = failed.payloadJson,
-            attempts = failed.attempts,
-            willRetry = willRetry,
-            occurredAtUtc = utcNow()
+        val report = errorReport(
+            context, failed.requestType.name, endpointFor(failed.requestType), failed.idempotencyKey,
+            failed.payloadJson, error, failed.attempts, willRetry
         )
         // Inserted directly (not via enqueueRequest): we're inside a pass, which will pick it up.
         database.pendingRequestDao().insert(
             PendingRequest(requestType = RequestType.ERROR_REPORT, payloadJson = gson.toJson(report))
+        )
+    }
+
+    /**
+     * Whether a failed direct request (decision, reward, bandit sync) is reported: any non-2xx
+     * response or unusable body, but not network failures or timeouts, which have no response.
+     */
+    fun shouldReportDirectFailure(error: Throwable): Boolean = error !is IOException
+
+    /**
+     * Queues an error report for a failed direct request. Direct requests are never resent, so
+     * the report always has `attempts = 1` and `will_retry = false`.
+     */
+    suspend fun reportDirectFailure(
+        context: Context,
+        requestType: String,
+        endpoint: String,
+        idempotencyKey: String,
+        requestBody: String,
+        error: Throwable,
+        db: AppDatabase? = null,
+        triggerSync: Boolean = true
+    ) {
+        val report = errorReport(context, requestType, endpoint, idempotencyKey, requestBody, error, 1, false)
+        enqueueRequest(context, RequestType.ERROR_REPORT, gson.toJson(report), db, triggerSync)
+    }
+
+    private fun errorReport(
+        context: Context,
+        requestType: String,
+        endpoint: String,
+        idempotencyKey: String,
+        requestBody: String,
+        error: Throwable,
+        attempts: Int,
+        willRetry: Boolean
+    ): ErrorReportPayload {
+        val http = error as? HttpException
+        return ErrorReportPayload(
+            deviceId = ApiClient.getDeviceId(context),
+            requestType = requestType,
+            endpoint = endpoint,
+            idempotencyKey = idempotencyKey,
+            httpStatus = http?.code(),
+            errorType = error.javaClass.simpleName,
+            errorMessage = error.message,
+            responseBody = http?.let { readErrorBody(it) },
+            requestBody = requestBody,
+            attempts = attempts,
+            willRetry = willRetry,
+            occurredAtUtc = utcNow()
         )
     }
 
