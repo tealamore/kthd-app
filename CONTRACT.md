@@ -196,6 +196,31 @@ The phone keeps the last bandits it downloaded plus a list of **pending observat
 
 If `policy.policy_version` changes (for example a new `app_types` list, which changes `p`), the phone drops its old copies. Pending observations keep their raw fields, so they are re-encoded under the new policy.
 
+**The reward window survives the app being killed or the phone restarting.** The phone saves the window's progress as it goes. When the app runs again, it fills in the time it wasn't watching from Android's usage history (another app coming to the foreground, the screen turning off, the keyguard, a shutdown or restart) and finishes the window. Such rewards are flagged with `window_recovered: true`. Because of this, a reward can reach the backend well after its 5 minutes are up, e.g. only when the participant next opens the app after a restart.
+
+---
+
+## Study Log
+
+Every context is an intervention opportunity for analysis, and the backend is the system of record for all of them: it receives each one through `/decision`, `/reward` or `/bandit/sync`. For each `context_id` the backend must keep, and never overwrite except as described in *Backend processing* of `/bandit/sync`:
+
+| Group | Fields | Source |
+| :--- | :--- | :--- |
+| Identity | `device_id`, `context_id`, `task_id` | every request |
+| Context | `timestamp`, `app_type`, `continuous_duration`, `focused_task`, `switch_count` | `/decision` or sync observation |
+| Decision | `source` (`backend` / `local`), `notify`, `probability`, `policy_version`, `global_version`, `participant_version`, whether a backend decision was delivered to the phone | `/decision` response the backend gave, or sync `decision` |
+| Delivery | `notification_shown` | `/reward` or sync `decision` |
+| Reward | `screen_locked`, `app_closed`, `time_to_close`, `window_started_at`, `window_recovered`, and the computed `R` | `/reward` or sync `reward` |
+| Bookkeeping | when each part was received and through which endpoint; when the reward was applied to the bandits and the bandit versions it produced | backend |
+
+Notes for analysis:
+
+* **`probability`** is the probability the decision was drawn with (after clamping), whoever drew it. Use it for inverse-probability weighting; it is exact for both backend and local decisions.
+* **`notify` vs `notification_shown`**: `notify` is the decision; `notification_shown` says whether Android actually displayed it (it is `false` if the participant blocked notifications). `null` means the phone didn't get to record it (rare: the app was killed straight after deciding).
+* **`window_recovered: true`** means part of the reward window was reconstructed from usage history rather than watched live. Such rewards are slightly coarser (see *Phone-side bookkeeping*); consider a sensitivity analysis with and without them.
+* **`reward: null`** means no reward is available for the context. The current app always reconstructs one, so this should not normally occur.
+* A participant data deletion removes that participant's rows from the log.
+
 ---
 
 ## Endpoint Specifications
@@ -239,7 +264,8 @@ Sent when a participant reaches the continuous app usage threshold (60 s) in ano
   "notify": true,
   "probability": 0.5636,
   "global_version": 42,
-  "participant_version": 7
+  "participant_version": 7,
+  "policy_version": 1
 }
 ```
 
@@ -250,6 +276,7 @@ Sent when a participant reaches the continuous app usage threshold (60 s) in ano
 | `probability` | `number` | `π`, the probability of notifying that the decision was drawn with. |
 | `global_version` | `integer` | Version of the global bandit used. |
 | `participant_version` | `integer` \| `null` | Version of the participant bandit used, or `null` if the participant has none (`α = 1`). |
+| `policy_version` | `integer` | Policy the decision was made under. |
 
 #### HTTP Status Codes
 | Code | Reason | Description |
@@ -262,13 +289,13 @@ Sent when a participant reaches the continuous app usage threshold (60 s) in ano
 
 When `/decision` fails, the phone decides with its local bandits using the same policy, shows the notification if `notify` is `true`, and records the context and decision as a pending observation with `source: "local"`.
 
-The reward for a local decision is **never sent to `/reward`**. When its 5-minute window ends, the phone computes `R`, applies it to its local bandits, and immediately tries `/bandit/sync` with the observation in it. If that sync fails, the observation stays pending and goes in a later sync.
+The reward for a local decision is **never sent to `/reward`**. When its reward window ends, the phone computes `R`, applies it to its local bandits, and immediately tries `/bandit/sync` with the observation in it. If that sync fails, the observation stays pending and goes in a later sync.
 
 ---
 
 ### 2. Report Reward Information
 
-Sent 5 minutes (300 seconds) after a decision **made by the backend**, whether or not it notified. Never sent for a local decision (see *Local decisions*). Sent directly with a 10 s timeout and never retried. The backend computes `R` (see *Reward value*) and updates the global and participant bandits, unless a reward for this `context_id` has already been applied.
+Sent when the 5-minute (300 second) reward window of a decision **made by the backend** ends, whether or not it notified. If the app was killed or the phone restarted during the window, this is when the phone next runs and finishes the window (see *Phone-side bookkeeping*), so it can be late. Never sent for a local decision (see *Local decisions*). Sent directly with a 10 s timeout and never retried. The backend computes `R` (see *Reward value*) and updates the global and participant bandits, unless a reward for this `context_id` has already been applied.
 
 If the request fails, the phone applies the reward to its local bandits and uploads it through `/bandit/sync`. Because a request can time out after the backend processed it, the same reward may arrive both here and through `/bandit/sync`; it must be applied only once.
 
@@ -283,7 +310,10 @@ If the request fails, the phone applies the reward to its local bandits and uplo
   "task_id": 101,
   "screen_locked": true,
   "app_closed": true,
-  "time_to_close": 45
+  "time_to_close": 45,
+  "notification_shown": true,
+  "window_started_at": 1700000001200,
+  "window_recovered": false
 }
 ```
 
@@ -296,6 +326,9 @@ If the request fails, the phone applies the reward to its local bandits and uplo
 | `screen_locked` | `boolean` | Yes | `true` if the screen was locked or turned off at any point during the 5-minute window |
 | `app_closed` | `boolean` | Yes | `true` if the target app was closed/backgrounded at any point during the 5-minute window |
 | `time_to_close` | `number` (Int) | Yes | Seconds (0 to 300) it took to close the target app; 300 if not closed |
+| `notification_shown` | `boolean` \| `null` | Yes | Whether a notification was actually displayed (see *Study Log*) |
+| `window_started_at` | `number` (Long) | Yes | Epoch milliseconds when the reward window started (just after the decision) |
+| `window_recovered` | `boolean` | Yes | `true` if part of the window was reconstructed from Android's usage history rather than watched live |
 
 #### Response Body (`200 OK`)
 ```json
@@ -322,6 +355,7 @@ Sent directly, never through the queue:
 
 * after every successful `/decision` or `/reward`;
 * whenever the phone applies a reward locally (the reward window of a local decision ended, or a `/reward` failed);
+* when the app starts (after any interrupted reward windows have been finished);
 * by a background job whenever the network is available and the phone has pending observations, with exponential backoff until one is accepted.
 
 If it fails, the phone keeps its current bandits and its pending observations, which go in the next sync. Every attempt is a new request built from the phone's state at that moment, with its own `Idempotency-Key`, so an observation can arrive in more than one request (see *Backend processing*).
@@ -347,12 +381,16 @@ If it fails, the phone keeps its current bandits and its pending observations, w
         "notify": true,
         "probability": 0.5636,
         "global_version": 42,
-        "participant_version": 7
+        "participant_version": 7,
+        "policy_version": 1,
+        "notification_shown": true
       },
       "reward": {
         "screen_locked": true,
         "app_closed": true,
-        "time_to_close": 45
+        "time_to_close": 45,
+        "window_started_at": 1700000001200,
+        "window_recovered": false
       }
     }
   ],
@@ -401,7 +439,9 @@ A plain download, from a phone with no pending observations:
 | `decision.probability` | `number` | Yes | `π` the decision was drawn with (`0.5` if the phone had no bandits). |
 | `decision.global_version` | `integer` \| `null` | Yes | Global bandit version used (the downloaded `version` the local copy was based on), `null` if none. |
 | `decision.participant_version` | `integer` \| `null` | Yes | Participant bandit version used, `null` if none. |
-| `reward` | `object` \| `null` | Yes | Reward fields as in `/reward`, or `null` if no reward was observed (e.g. the task ended or the app was stopped during the 5-minute window). |
+| `decision.policy_version` | `integer` \| `null` | Yes | Policy the decision was made under, `null` if the phone had no bandits. |
+| `decision.notification_shown` | `boolean` \| `null` | Yes | Whether a notification was actually displayed (see *Study Log*). |
+| `reward` | `object` \| `null` | Yes | `screen_locked`, `app_closed`, `time_to_close`, `window_started_at` and `window_recovered` as in `/reward`, or `null` if no reward is available. |
 
 #### Backend processing
 

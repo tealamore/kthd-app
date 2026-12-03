@@ -35,6 +35,8 @@ import kotlin.random.Random
 /** What the phone knows about a context when the usage threshold is hit. */
 data class ContextInput(
     val taskId: Long,
+    /** Package of the app being used; the reward window watches for it being closed. */
+    val targetPackage: String,
     val appType: String,
     val continuousDuration: Long,
     val focusedTask: Boolean,
@@ -53,6 +55,8 @@ data class Decision(
  *
  * - [decide] asks the backend with `POST /decision`. If that fails, the phone decides itself
  *   from its local bandits, with the same Thompson sampling policy.
+ * - The 5-minute reward window's progress is saved as it goes ([recordWindowProgress]), so it
+ *   survives the app dying; [RewardWindowRecovery] picks it back up.
  * - [onRewardObserved] sends the reward of a backend decision to `POST /reward`. The reward of a
  *   local decision, or one `/reward` couldn't deliver, is applied to the local bandits instead
  *   and uploaded with the next sync.
@@ -72,6 +76,7 @@ class ResilientBandit(
     private val decisionTimeoutMs: Long = DECISION_TIMEOUT_MS,
     private val requestTimeoutMs: Long = REQUEST_TIMEOUT_MS,
     private val scheduleBackgroundSync: (Context) -> Unit = BanditSyncWorker::schedule,
+    private val scheduleRewardWindowCheck: (Context, String, Long) -> Unit = RewardWindowWorker::schedule,
     private val triggerQueueSync: Boolean = true
 ) {
     private val appContext = context.applicationContext
@@ -79,6 +84,7 @@ class ResilientBandit(
     private val snapshots = db.banditSnapshotDao()
     private val gson = ApiClient.gson
     private val syncMutex = Mutex()
+    private val rewardMutex = Mutex()
 
     /**
      * Decides whether to notify for a context and records it. Returns null (and records nothing)
@@ -106,29 +112,76 @@ class ResilientBandit(
         }
 
         val response = result.getOrNull()
+        val windowStart = clock()
         val observation = if (response != null) {
-            payload.toObservation(DecisionSource.BACKEND, response.notify, response.probability, response.globalVersion, response.participantVersion)
+            payload.toObservation(
+                input.targetPackage, windowStart, DecisionSource.BACKEND, response.notify, response.probability,
+                response.globalVersion, response.participantVersion, response.policyVersion
+            )
         } else {
             report(DECISION, "POST /decision", key, payload, result.exceptionOrNull()!!)
             val local = loadLocalBandits(observations.getPendingSync())
             val probability = local?.notifyProbability(input.appType, input.focusedTask) ?: BanditMath.NO_BANDITS_PROBABILITY
             payload.toObservation(
+                input.targetPackage,
+                windowStart,
                 DecisionSource.LOCAL,
                 notify = random.nextDouble() < probability,
                 probability = probability,
                 globalVersion = local?.snapshot?.global?.version,
-                participantVersion = local?.snapshot?.participant?.version
+                participantVersion = local?.snapshot?.participant?.version,
+                policyVersion = local?.policy?.policyVersion
             )
         }
 
         if (!saveIfCurrent(generation) { observations.insert(observation) }) return null
+        // Finishes the reward window even if the app is killed or the phone restarts before then.
+        scheduleRewardWindowCheck(appContext, observation.contextId, observation.windowEndsAt)
         Log.d(TAG, "Decision ${observation.contextId}: notify=${observation.notify} p=${observation.probability} (${observation.decisionSource})")
         if (response != null) requestSync()
         return Decision(observation.contextId, observation.notify, observation.probability, observation.decisionSource)
     }
 
-    /** Called when the 5-minute reward window of a context ends. */
-    suspend fun onRewardObserved(contextId: String, screenLocked: Boolean, appClosed: Boolean, timeToCloseSec: Int) {
+    /** Records whether the participant was actually shown a notification for a decision. */
+    suspend fun recordNotificationShown(contextId: String, shown: Boolean) {
+        if (!ConsentManager.hasConsented(appContext)) return
+        val generation = ConsentManager.dataGeneration(appContext)
+        saveIfCurrent(generation) { observations.setNotificationShown(contextId, shown) }
+    }
+
+    /**
+     * Saves reward-window progress (merged with what's stored, never overwriting it). [recovered]
+     * marks progress reconstructed from usage history rather than watched live.
+     */
+    suspend fun recordWindowProgress(
+        contextId: String,
+        screenLocked: Boolean,
+        appClosed: Boolean,
+        timeToCloseSec: Int,
+        checkedAt: Long,
+        recovered: Boolean = false
+    ) {
+        if (!ConsentManager.hasConsented(appContext)) return
+        val generation = ConsentManager.dataGeneration(appContext)
+        saveIfCurrent(generation) {
+            observations.mergeWindowProgress(contextId, screenLocked, appClosed, timeToCloseSec, checkedAt, recovered)
+        }
+    }
+
+    /** Ends a reward window with the progress stored for it. A no-op if it was already ended. */
+    suspend fun finishRewardWindow(contextId: String) {
+        val observation = observations.get(contextId) ?: return
+        onRewardObserved(contextId, observation.windowScreenLocked, observation.windowAppClosed, observation.windowTimeToClose)
+    }
+
+    /**
+     * Ends the reward window of a context with this reward. Only the first call for a context
+     * counts, even if the live monitor and recovery finish the same window at once.
+     */
+    suspend fun onRewardObserved(contextId: String, screenLocked: Boolean, appClosed: Boolean, timeToCloseSec: Int) =
+        rewardMutex.withLock { finishWindow(contextId, screenLocked, appClosed, timeToCloseSec) }
+
+    private suspend fun finishWindow(contextId: String, screenLocked: Boolean, appClosed: Boolean, timeToCloseSec: Int) {
         if (!ConsentManager.hasConsented(appContext)) return
         val generation = ConsentManager.dataGeneration(appContext)
         val observation = observations.get(contextId) ?: return
@@ -143,7 +196,10 @@ class ResilientBandit(
                 taskId = observation.taskId,
                 screenLocked = screenLocked,
                 appClosed = appClosed,
-                timeToClose = timeToCloseSec
+                timeToClose = timeToCloseSec,
+                notificationShown = observation.notificationShown,
+                windowStartedAt = observation.windowStartedAt,
+                windowRecovered = observation.windowRecovered
             )
             val key = UUID.randomUUID().toString()
             val result = callDirect(requestTimeoutMs) { api().sendReward(payload, key) }
@@ -174,8 +230,6 @@ class ResilientBandit(
     suspend fun sync(): Boolean = syncMutex.withLock {
         if (!ConsentManager.hasConsented(appContext)) return@withLock true
         val generation = ConsentManager.dataGeneration(appContext)
-        settleAbandonedObservations(generation)
-
         val pending = observations.getPendingSync()
         val payload = BanditSyncPayload(
             deviceId = ApiClient.getDeviceId(appContext),
@@ -193,8 +247,8 @@ class ResilientBandit(
 
         saveIfCurrent(generation) {
             snapshots.save(BanditSnapshot(banditsJson = gson.toJson(bandits), receivedAt = clock()))
-            // Only what was sent is done. A row that changed since (e.g. a late reward arrived
-            // for an abandoned observation) stays pending and goes in the next sync.
+            // Only what was sent is done. A row that changed since stays pending and goes in
+            // the next sync.
             val done = pending.filter { observations.get(it.contextId) == it }.map { it.contextId }
             if (done.isNotEmpty()) observations.markDone(done)
             observations.deleteDoneBefore(clock() - DONE_RETENTION_MS)
@@ -214,22 +268,6 @@ class ResilientBandit(
         } catch (e: Exception) {
             Log.e(TAG, "Stored bandits are unusable", e)
             null
-        }
-    }
-
-    /**
-     * An observation still waiting for its reward long after the 5-minute window ended will
-     * never get one (e.g. the service was stopped). A local decision is then synced without a
-     * reward; the backend already has a backend decision, so there's nothing to send.
-     */
-    private suspend fun settleAbandonedObservations(generation: Int) {
-        val abandoned = observations.getAwaitingRewardBefore(clock() - ABANDONED_AFTER_MS)
-        if (abandoned.isEmpty()) return
-        saveIfCurrent(generation) {
-            for (observation in abandoned) {
-                val status = if (observation.decisionSource == DecisionSource.LOCAL) ObservationStatus.PENDING_SYNC else ObservationStatus.DONE
-                observations.update(observation.copy(status = status))
-            }
         }
     }
 
@@ -266,11 +304,14 @@ class ResilientBandit(
         }
 
     private fun DecisionPayload.toObservation(
+        targetPackage: String,
+        windowStart: Long,
         source: DecisionSource,
         notify: Boolean,
         probability: Double,
         globalVersion: Long?,
-        participantVersion: Long?
+        participantVersion: Long?,
+        policyVersion: Long?
     ) = Observation(
         contextId = contextId,
         taskId = taskId,
@@ -283,7 +324,10 @@ class ResilientBandit(
         notify = notify,
         probability = probability,
         globalVersion = globalVersion,
-        participantVersion = participantVersion
+        participantVersion = participantVersion,
+        policyVersion = policyVersion,
+        targetPackage = targetPackage,
+        windowStartedAt = windowStart
     )
 
     private fun Observation.toPayload() = ObservationPayload(
@@ -294,15 +338,20 @@ class ResilientBandit(
         focusedTask = focusedTask,
         switchCount = switchCount,
         timestamp = timestamp,
-        decision = DecisionRecord(decisionSource.wireName, notify, probability, globalVersion, participantVersion),
-        reward = if (hasReward) RewardRecord(screenLocked!!, appClosed!!, timeToClose!!) else null
+        decision = DecisionRecord(
+            decisionSource.wireName, notify, probability, globalVersion, participantVersion, policyVersion, notificationShown
+        ),
+        reward = if (hasReward) {
+            RewardRecord(screenLocked!!, appClosed!!, timeToClose!!, windowStartedAt, windowRecovered)
+        } else {
+            null
+        }
     )
 
     companion object {
         private const val TAG = "ResilientBandit"
         const val DECISION_TIMEOUT_MS = 3_000L
         const val REQUEST_TIMEOUT_MS = 10_000L
-        val ABANDONED_AFTER_MS = TimeUnit.MINUTES.toMillis(10)
         private val DONE_RETENTION_MS = TimeUnit.DAYS.toMillis(7)
 
         // `request_type` values in error reports (CONTRACT.md, *Report Error*).

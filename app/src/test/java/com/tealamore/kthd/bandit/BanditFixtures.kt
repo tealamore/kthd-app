@@ -49,7 +49,9 @@ fun observation(
     screenLocked: Boolean? = true,
     appClosed: Boolean? = true,
     timeToClose: Int? = 45,
-    status: ObservationStatus = ObservationStatus.PENDING_SYNC
+    status: ObservationStatus = ObservationStatus.PENDING_SYNC,
+    windowStartedAt: Long = timestamp,
+    notificationShown: Boolean? = notify
 ) = Observation(
     contextId = contextId,
     taskId = 101,
@@ -63,11 +65,17 @@ fun observation(
     probability = 0.5,
     globalVersion = null,
     participantVersion = null,
+    policyVersion = 1,
+    notificationShown = notificationShown,
     screenLocked = screenLocked,
     appClosed = appClosed,
     timeToClose = timeToClose,
-    status = status
+    status = status,
+    targetPackage = TARGET_PACKAGE,
+    windowStartedAt = windowStartedAt
 )
+
+const val TARGET_PACKAGE = "com.example.social"
 
 /** Always returns [value] from [nextDouble], so local decisions are predictable. */
 class FixedRandom(var value: Double) : Random() {

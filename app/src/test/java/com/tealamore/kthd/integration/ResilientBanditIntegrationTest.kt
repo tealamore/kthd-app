@@ -56,7 +56,7 @@ class ResilientBanditIntegrationTest {
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
         scope = CoroutineScope(Job() + Dispatchers.IO)
 
-        backend.onDecision = { if (backendUp) DecisionResponse(true, 0.7, 42, 7) else throw httpError(503) }
+        backend.onDecision = { if (backendUp) DecisionResponse(true, 0.7, 42, 7, 1) else throw httpError(503) }
         backend.onReward = { if (backendUp) RewardResponse() else throw httpError(503) }
         backend.onSync = { if (backendUp) serverBandits else throw httpError(503) }
     }
@@ -77,7 +77,7 @@ class ResilientBanditIntegrationTest {
             context, db, api = { backend }, scope = scope, random = FixedRandom(0.0),
             scheduleBackgroundSync = { retriesScheduled++ }, triggerQueueSync = false
         )
-        val input = ContextInput(taskId = 1, appType = "SOCIAL", continuousDuration = 61, focusedTask = true, switchCount = 2)
+        val input = ContextInput(taskId = 1, targetPackage = "com.example.social", appType = "SOCIAL", continuousDuration = 61, focusedTask = true, switchCount = 2)
 
         // 1. Online: the backend decides, and the phone downloads the bandits.
         val online = bandit.decide(input)!!

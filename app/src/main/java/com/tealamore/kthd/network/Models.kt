@@ -18,7 +18,8 @@ data class DecisionResponse(
     @SerializedName("notify") val notify: Boolean,
     @SerializedName("probability") val probability: Double,
     @SerializedName("global_version") val globalVersion: Long?,
-    @SerializedName("participant_version") val participantVersion: Long?
+    @SerializedName("participant_version") val participantVersion: Long?,
+    @SerializedName("policy_version") val policyVersion: Long?
 )
 
 /** Body of `POST /bandit/sync`. */
@@ -46,13 +47,17 @@ data class DecisionRecord(
     @SerializedName("notify") val notify: Boolean,
     @SerializedName("probability") val probability: Double,
     @SerializedName("global_version") val globalVersion: Long?,
-    @SerializedName("participant_version") val participantVersion: Long?
+    @SerializedName("participant_version") val participantVersion: Long?,
+    @SerializedName("policy_version") val policyVersion: Long?,
+    @SerializedName("notification_shown") val notificationShown: Boolean?
 )
 
 data class RewardRecord(
     @SerializedName("screen_locked") val screenLocked: Boolean,
     @SerializedName("app_closed") val appClosed: Boolean,
-    @SerializedName("time_to_close") val timeToClose: Int
+    @SerializedName("time_to_close") val timeToClose: Int,
+    @SerializedName("window_started_at") val windowStartedAt: Long,
+    @SerializedName("window_recovered") val windowRecovered: Boolean
 )
 
 /** The phone's local bandits, sent with a sync so the backend can check the phone's arithmetic. */
@@ -84,7 +89,10 @@ data class RewardPayload(
     @SerializedName("task_id") val taskId: Long,
     @SerializedName("screen_locked") val screenLocked: Boolean,
     @SerializedName("app_closed") val appClosed: Boolean,
-    @SerializedName("time_to_close") val timeToClose: Int
+    @SerializedName("time_to_close") val timeToClose: Int,
+    @SerializedName("notification_shown") val notificationShown: Boolean?,
+    @SerializedName("window_started_at") val windowStartedAt: Long,
+    @SerializedName("window_recovered") val windowRecovered: Boolean
 )
 
 data class RewardResponse(

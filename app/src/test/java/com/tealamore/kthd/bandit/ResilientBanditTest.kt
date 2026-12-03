@@ -47,8 +47,9 @@ class ResilientBanditTest {
     private val random = FixedRandom(0.0)
     private var now = 1_700_000_000_000L
     private var backgroundSyncsScheduled = 0
+    private val windowChecks = mutableListOf<Pair<String, Long>>()
 
-    private val input = ContextInput(taskId = 101, appType = "SOCIAL", continuousDuration = 64, focusedTask = true, switchCount = 3)
+    private val input = ContextInput(taskId = 101, targetPackage = "com.example.social", appType = "SOCIAL", continuousDuration = 64, focusedTask = true, switchCount = 3)
 
     @Before
     fun setup() {
@@ -74,6 +75,7 @@ class ResilientBanditTest {
         random = random,
         decisionTimeoutMs = decisionTimeoutMs,
         scheduleBackgroundSync = { backgroundSyncsScheduled++ },
+        scheduleRewardWindowCheck = { _, contextId, endsAt -> windowChecks += contextId to endsAt },
         triggerQueueSync = false
     )
 
@@ -94,7 +96,7 @@ class ResilientBanditTest {
             .map { Gson().fromJson(it.payloadJson, ErrorReportPayload::class.java) }
 
     private fun backendOnline(notify: Boolean = true, probability: Double = 0.7) {
-        backend.onDecision = { DecisionResponse(notify, probability, 42, 7) }
+        backend.onDecision = { DecisionResponse(notify, probability, 42, 7, 1) }
         backend.onReward = { RewardResponse() }
         backend.onSync = { ContractExample.bandits }
     }
@@ -189,7 +191,7 @@ class ResilientBanditTest {
 
     @Test
     fun aDecisionThatTimesOutIsMadeLocallyAndNotReported() = runBlocking {
-        backend.onDecision = { delay(5_000); DecisionResponse(true, 0.7, 42, 7) }
+        backend.onDecision = { delay(5_000); DecisionResponse(true, 0.7, 42, 7, 1) }
         bandit = newBandit(decisionTimeoutMs = 100)
 
         val decision = bandit.decide(input)!!
@@ -346,24 +348,6 @@ class ResilientBanditTest {
     }
 
     @Test
-    fun anAbandonedLocalDecisionIsSyncedWithoutAReward() = runBlocking {
-        val old = now - ResilientBandit.ABANDONED_AFTER_MS - 1
-        db.observationDao().insert(observation(contextId = "local", timestamp = old, screenLocked = null, appClosed = null, timeToClose = null, status = ObservationStatus.AWAITING_REWARD))
-        db.observationDao().insert(observation(contextId = "backend", source = DecisionSource.BACKEND, timestamp = old, screenLocked = null, appClosed = null, timeToClose = null, status = ObservationStatus.AWAITING_REWARD))
-        db.observationDao().insert(observation(contextId = "recent", timestamp = now, screenLocked = null, appClosed = null, timeToClose = null, status = ObservationStatus.AWAITING_REWARD))
-        backend.onSync = { ContractExample.bandits }
-
-        assertTrue(bandit.sync())
-
-        val uploaded = backend.syncs.single().observations
-        assertEquals(listOf("local"), uploaded.map { it.contextId })
-        assertNull(uploaded.single().reward)
-        assertEquals(ObservationStatus.DONE, db.observationDao().get("local")!!.status)
-        assertEquals("The backend already has its own decision", ObservationStatus.DONE, db.observationDao().get("backend")!!.status)
-        assertEquals("Its reward window may still be running", ObservationStatus.AWAITING_REWARD, db.observationDao().get("recent")!!.status)
-    }
-
-    @Test
     fun anObservationThatChangesDuringASyncStaysPending() = runBlocking {
         db.observationDao().insert(observation(contextId = "a"))
         db.observationDao().insert(observation(contextId = "b", timestamp = now + 1))
@@ -409,7 +393,7 @@ class ResilientBanditTest {
     fun aDeletionDuringADecisionDoesNotRecordIt() = runBlocking {
         backend.onDecision = {
             ParticipantDataDeletion.deleteAllData(context, db, triggerSync = false)
-            DecisionResponse(true, 0.7, 42, 7)
+            DecisionResponse(true, 0.7, 42, 7, 1)
         }
 
         assertNull(bandit.decide(input))
@@ -424,5 +408,82 @@ class ResilientBanditTest {
 
         assertEquals(0.5, decision.probability, 0.0)
         assertNotNull(db.observationDao().get(decision.contextId))
+    }
+
+    // --- reward window and study log -------------------------------------------------------
+
+    @Test
+    fun everyDecisionStartsAPersistedRewardWindowWithACheckAtItsEnd() = runBlocking {
+        val decision = bandit.decide(input)!!
+
+        val observation = db.observationDao().get(decision.contextId)!!
+        assertEquals("com.example.social", observation.targetPackage)
+        assertEquals(now, observation.windowStartedAt)
+        assertEquals(listOf(decision.contextId to now + 300_000L), windowChecks)
+    }
+
+    @Test
+    fun windowProgressIsMergedAndNeverLost() = runBlocking {
+        val decision = bandit.decide(input)!!
+        val id = decision.contextId
+
+        bandit.recordWindowProgress(id, screenLocked = false, appClosed = true, timeToCloseSec = 40, checkedAt = now + 50_000)
+        // A stale write (e.g. from a monitor that hadn't noticed the close yet) can't undo it.
+        bandit.recordWindowProgress(id, screenLocked = true, appClosed = false, timeToCloseSec = 300, checkedAt = now + 20_000)
+        bandit.recordWindowProgress(id, screenLocked = false, appClosed = true, timeToCloseSec = 30, checkedAt = now + 10_000, recovered = true)
+
+        val o = db.observationDao().get(id)!!
+        assertTrue(o.windowScreenLocked)
+        assertTrue(o.windowAppClosed)
+        assertEquals("The earliest close wins", 30, o.windowTimeToClose)
+        assertEquals(now + 50_000, o.windowCheckedAt)
+        assertTrue(o.windowRecovered)
+    }
+
+    @Test
+    fun finishingAWindowUsesTheStoredProgressAndOnlyCountsOnce() = runBlocking {
+        backendOnline()
+        val decision = bandit.decide(input)!!
+        awaitBackgroundSyncs()
+        bandit.recordWindowProgress(decision.contextId, true, true, 25, now + 300_000)
+
+        bandit.finishRewardWindow(decision.contextId)
+        bandit.finishRewardWindow(decision.contextId)
+        awaitBackgroundSyncs()
+
+        val reward = backend.rewards.single()
+        assertTrue(reward.screenLocked)
+        assertEquals(25, reward.timeToClose)
+    }
+
+    @Test
+    fun theStudyLogFieldsReachTheBackend() = runBlocking {
+        backendOnline()
+        val online = bandit.decide(input)!!
+        awaitBackgroundSyncs()
+        bandit.recordNotificationShown(online.contextId, false)
+        bandit.recordWindowProgress(online.contextId, false, true, 12, now + 300_000, recovered = true)
+        bandit.finishRewardWindow(online.contextId)
+        awaitBackgroundSyncs()
+
+        val reward = backend.rewards.single()
+        assertEquals(false, reward.notificationShown)
+        assertEquals(now, reward.windowStartedAt)
+        assertTrue(reward.windowRecovered)
+        assertEquals(1L, db.observationDao().get(online.contextId)!!.policyVersion)
+
+        // The same fields go with an offline observation in the sync.
+        backend.onDecision = { throw IOException("offline") }
+        storeSnapshot()
+        val offline = bandit.decide(input)!!
+        bandit.recordNotificationShown(offline.contextId, true)
+        bandit.finishRewardWindow(offline.contextId)
+        awaitBackgroundSyncs()
+
+        val uploaded = backend.syncs.last().observations.single { it.contextId == offline.contextId }
+        assertEquals(true, uploaded.decision.notificationShown)
+        assertEquals(1L, uploaded.decision.policyVersion)
+        assertEquals(now, uploaded.reward!!.windowStartedAt)
+        assertFalse(uploaded.reward!!.windowRecovered)
     }
 }

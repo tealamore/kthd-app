@@ -39,7 +39,7 @@ class BanditPersistenceIntegrationTest {
     private lateinit var context: Context
     private val dbName = "bandit-persistence-test.db"
     private val backend = FakeBanditBackend()
-    private val input = ContextInput(taskId = 1, appType = "SOCIAL", continuousDuration = 61, focusedTask = true, switchCount = 2)
+    private val input = ContextInput(taskId = 1, targetPackage = "com.example.social", appType = "SOCIAL", continuousDuration = 61, focusedTask = true, switchCount = 2)
 
     @Before
     fun setup() {
@@ -97,6 +97,43 @@ class BanditPersistenceIntegrationTest {
         assertTrue(second.sync())
         assertEquals(offline.contextId, backend.syncs.last().observations.single().contextId)
         assertEquals(ObservationStatus.DONE, secondDb.observationDao().get(offline.contextId)!!.status)
+        secondDb.close()
+    }
+
+    @Test
+    fun aRewardWindowSurvivesTheProcessDyingAndIsFinishedFromUsageHistory() = runBlocking {
+        val start = 1_700_000_000_000L
+        var now = start
+        val firstDb = openDb()
+        val first = ResilientBandit(
+            context, firstDb, api = { backend }, clock = { now }, scheduleBackgroundSync = {},
+            scheduleRewardWindowCheck = { _, _, _ -> }, triggerQueueSync = false
+        )
+        val decision = first.decide(input)!!
+        now = start + 20_000
+        first.recordWindowProgress(decision.contextId, screenLocked = false, appClosed = false, timeToCloseSec = 300, checkedAt = now)
+        firstDb.close() // killed 20 s into the window
+
+        // The phone restarts at 1:30; the app runs again 10 minutes later.
+        now = start + 600_000
+        val secondDb = openDb()
+        val secondScope = CoroutineScope(Job() + Dispatchers.IO)
+        val second = ResilientBandit(
+            context, secondDb, api = { backend }, scope = secondScope, clock = { now }, scheduleBackgroundSync = {},
+            scheduleRewardWindowCheck = { _, _, _ -> }, triggerQueueSync = false
+        )
+        backend.onSync = { ContractExample.bandits }
+        com.tealamore.kthd.bandit.RewardWindowRecovery(
+            context, second, secondDb, usageEvents = { _, _ -> emptyList() }, clock = { now }, bootTime = { start + 90_000 }
+        ).recover()
+        secondScope.coroutineContext.job.children.toList().forEach { it.join() }
+
+        val observation = secondDb.observationDao().get(decision.contextId)!!
+        assertEquals(ObservationStatus.DONE, observation.status)
+        assertEquals(true, observation.screenLocked)
+        assertEquals(90, observation.timeToClose)
+        assertTrue(observation.windowRecovered)
+        assertEquals(decision.contextId, backend.syncs.last().observations.single().contextId)
         secondDb.close()
     }
 }

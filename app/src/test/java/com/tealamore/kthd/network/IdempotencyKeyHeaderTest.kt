@@ -38,7 +38,7 @@ class IdempotencyKeyHeaderTest {
 
         api.sendConsent(ConsentPayload("dev", true, "2026-11-18T12:00:00Z"), "key-consent")
         api.requestDecision(DecisionPayload("c1", 1, "dev", "SOCIAL", 60, true, 1, 1700000000000), "key-decision")
-        api.sendReward(RewardPayload("dev", "c1", 1, false, true, 10), "key-reward")
+        api.sendReward(RewardPayload("dev", "c1", 1, false, true, 10, true, 1700000000000, false), "key-reward")
         api.syncBandits(BanditSyncPayload("dev", emptyList(), null), "key-sync")
         api.deleteParticipantData(DeleteParticipantPayload("dev"), "key-delete")
         api.reportError(

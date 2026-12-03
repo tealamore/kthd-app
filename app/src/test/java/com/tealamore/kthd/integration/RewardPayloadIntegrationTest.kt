@@ -16,7 +16,10 @@ class RewardPayloadIntegrationTest {
             taskId = 5L,
             screenLocked = true,
             appClosed = true,
-            timeToClose = 45
+            timeToClose = 45,
+            notificationShown = true,
+            windowStartedAt = 1_700_000_000_000L,
+            windowRecovered = false
         )
 
         assertEquals("test_device_id", payload.deviceId)
@@ -35,7 +38,10 @@ class RewardPayloadIntegrationTest {
             taskId = 6L,
             screenLocked = false,
             appClosed = false,
-            timeToClose = 300
+            timeToClose = 300,
+            notificationShown = false,
+            windowStartedAt = 1_700_000_000_000L,
+            windowRecovered = true
         )
 
         assertFalse(payload.screenLocked)

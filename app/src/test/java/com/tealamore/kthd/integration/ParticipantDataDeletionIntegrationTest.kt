@@ -105,10 +105,10 @@ class ParticipantDataDeletionIntegrationTest {
         ParticipantDataDeletion.deleteAllData(context, db, triggerSync = false)
 
         val backend = FakeBanditBackend().apply {
-            onDecision = { DecisionResponse(true, 0.7, 1, 1) }
+            onDecision = { DecisionResponse(true, 0.7, 1, 1, 1) }
         }
         val bandit = ResilientBandit(context, db, api = { backend }, triggerQueueSync = false, scheduleBackgroundSync = {})
-        val decision = bandit.decide(ContextInput(1, "SOCIAL", 60, false, 1))
+        val decision = bandit.decide(ContextInput(1, "com.example.social", "SOCIAL", 60, false, 1))
 
         assertNull(decision)
         assertTrue(backend.decisions.isEmpty())
