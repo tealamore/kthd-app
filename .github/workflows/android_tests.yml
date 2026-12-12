@@ -28,7 +28,8 @@ jobs:
         run: chmod +x gradlew
 
       - name: Run Unit & Integration Tests
-        run: ./gradlew testDebugUnitTest --stacktrace
+        # The app needs a server address to build; tests never call it.
+        run: ./gradlew testDebugUnitTest --stacktrace -Pkthd.apiBaseUrl=https://ci.invalid/
 
       - name: Upload Test Reports
         if: always()

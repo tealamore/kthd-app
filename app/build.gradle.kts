@@ -12,10 +12,14 @@ plugins {
 val localProperties = Properties().apply {
     rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
-fun kthdSetting(name: String, default: String): String =
-    (findProperty(name) as String?) ?: localProperties.getProperty(name) ?: default
-val apiBaseUrl = kthdSetting("kthd.apiBaseUrl", "http://192.168.1.22/").let { if (it.endsWith("/")) it else "$it/" }
-val apiKey = kthdSetting("kthd.apiKey", "")
+fun kthdSetting(name: String): String? =
+    (findProperty(name) as String?) ?: localProperties.getProperty(name)
+val apiBaseUrl = (kthdSetting("kthd.apiBaseUrl")?.takeIf { it.isNotBlank() }
+    ?: throw GradleException(
+        "kthd.apiBaseUrl is not set. Add kthd.apiBaseUrl=https://... to local.properties " +
+            "or pass -Pkthd.apiBaseUrl=... to Gradle."
+    )).let { if (it.endsWith("/")) it else "$it/" }
+val apiKey = kthdSetting("kthd.apiKey") ?: ""
 
 java {
     toolchain {
