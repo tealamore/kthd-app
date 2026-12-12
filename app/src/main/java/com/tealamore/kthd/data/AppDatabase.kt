@@ -6,7 +6,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 
-@Database(entities = [Task::class, Observation::class, BanditSnapshot::class, PendingRequest::class], version = 8, exportSchema = false)
+@Database(entities = [Task::class, Observation::class, BanditSnapshot::class, PendingRequest::class], version = 8, exportSchema = true)
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun taskDao(): TaskDao
@@ -25,12 +25,12 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "task_database"
                 )
-                // BEFORE RELEASING TO PARTICIPANTS: remove this line and write real migrations.
-                // It wipes the whole database on every schema change, including the local copies
-                // of the bandits, observations not yet synced and queued requests. Fine while
-                // developing; in the study it would silently lose participants' offline data on
-                // every app update that touches the schema. See "Before releasing" in TESTING.md.
-                .fallbackToDestructiveMigration(true)
+                // Version 8 is the first version released to participants, and its exported
+                // schema (app/schemas) is the baseline. From now on every schema change must bump
+                // the version and ship a Migration registered with .addMigrations(...), or the app
+                // crashes on update instead of losing participants' data. Only development
+                // installs from before the pilot (versions 1-7) are still wiped and rebuilt.
+                .fallbackToDestructiveMigrationFrom(true, 1, 2, 3, 4, 5, 6, 7)
                 .build()
                 INSTANCE = instance
                 instance
