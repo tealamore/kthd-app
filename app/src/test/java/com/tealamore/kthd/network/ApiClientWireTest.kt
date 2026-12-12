@@ -4,7 +4,6 @@ import android.content.Context
 import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
 import com.google.gson.JsonObject
-import com.google.gson.JsonParser
 import com.tealamore.kthd.BuildConfig
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -104,7 +103,7 @@ class ApiClientWireTest {
 
     private fun keys(payload: Any): Set<String> = json(payload).keySet()
 
-    private fun json(payload: Any): JsonObject = JsonParser.parseString(gson.toJson(payload)).asJsonObject
+    private fun json(payload: Any): JsonObject = gson.fromJson(gson.toJson(payload), JsonObject::class.java)
 
     @Test
     fun decisionBodyHasExactlyTheServersFields() {
