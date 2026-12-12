@@ -48,18 +48,18 @@ To run the full unit and integration test suite locally via Gradle:
 
 ## Before releasing to participants
 
-> **Database migrations must be in place before the first release to participants.**
+> **Version 8 is the first database version released to participants.** Updates must never wipe it.
 
-`AppDatabase` currently uses `fallbackToDestructiveMigration(true)`: whenever the schema version changes, Room deletes the whole database. That is convenient while developing, but in the study it would silently erase, on every app update that touches the schema:
+`AppDatabase` exports its schema to `app/schemas` and no longer wipes the database on a schema change (only development installs at versions 1-7 are still rebuilt). Losing the database in the study would erase:
 
 * the local copies of the bandits (offline decisions fall back to 50/50 until the next sync),
 * observations not yet synced to the backend (decisions and rewards made offline are lost from the study log and never learned from),
 * reward windows in progress, and queued consent, deletion and error requests.
 
-Before the first release:
+Steps:
 
-1. Set `exportSchema = true` on `@Database` and add the schema directory to the build (`ksp { arg("room.schemaLocation", "$projectDir/schemas") }`), and commit the exported schema JSON. This becomes the baseline every later migration starts from.
-2. Remove `.fallbackToDestructiveMigration(true)` from `AppDatabase.getDatabase`.
+1. After the first build on this branch, commit `app/schemas/com.tealamore.kthd.data.AppDatabase/8.json`. It is the baseline every later migration starts from.
+2. Uninstall any development build older than this one from test phones, or let it be wiped once on install.
 3. From then on, every schema change bumps the version **and** ships a `Migration` (or a Room `@AutoMigration`), registered with `.addMigrations(...)`.
 4. Add a migration test (`androidx.room:room-testing`, `MigrationTestHelper`) that creates the database at each released version, fills it with representative rows (an unsynced observation, a stored bandit snapshot, an in-progress reward window, a queued request), migrates it to the latest version and checks nothing was lost.
 5. Before each release, run the app's current production version on a device, go offline, make a few decisions, then install the new version over it and confirm the offline observations are still synced.

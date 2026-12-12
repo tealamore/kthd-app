@@ -44,6 +44,11 @@ android {
     }
 }
 
+// Room writes each database version's schema here; commit it. Migrations are checked against it.
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 dependencies {
     implementation(libs.androidx.activity.ktx)
     implementation(libs.androidx.fragment.ktx)
