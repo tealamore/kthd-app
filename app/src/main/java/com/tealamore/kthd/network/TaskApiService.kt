@@ -89,7 +89,9 @@ object ApiClient {
     }
 
     private val logging = HttpLoggingInterceptor().apply {
-        level = HttpLoggingInterceptor.Level.BODY
+        // Full request bodies (device ID, study data, API key header) only in debug builds.
+        level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BODY else HttpLoggingInterceptor.Level.NONE
+        redactHeader("X-API-Key")
     }
 
     private val client = OkHttpClient.Builder()
