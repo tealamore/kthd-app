@@ -39,10 +39,8 @@ class TaskForegroundService : Service() {
     private var pollingJob: Job? = null
     private var lastPollTime = System.currentTimeMillis()
     private var currentForegroundPackage: String? = null
-    private var currentAppStartTime = System.currentTimeMillis()
-    private var thresholdTriggered = false
+    private val usageTracker by lazy { ContinuousUsageTracker(ownPackage = packageName) }
     private var currentTaskId: Long = -1
-    private var appSwitchCount = 0
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
@@ -108,7 +106,9 @@ class TaskForegroundService : Service() {
 
         if (isLocked) {
             currentForegroundPackage = null
-            thresholdTriggered = false
+            // Events up to now carry the exact time the app left the screen.
+            feedUsageEvents(lastPollTime, System.currentTimeMillis(), updateForeground = false)
+            usageTracker.interrupted(System.currentTimeMillis())
             updateNotification(taskLabel, "Device Locked", null)
             lastPollTime = System.currentTimeMillis()
             return
@@ -116,14 +116,44 @@ class TaskForegroundService : Service() {
 
         if (!isScreenOn) {
             // Effectively pause polling - don't process events, just keep lastPollTime current
+            feedUsageEvents(lastPollTime, System.currentTimeMillis(), updateForeground = false)
+            usageTracker.interrupted(System.currentTimeMillis())
             updateNotification(taskLabel, "Screen Off", null)
             lastPollTime = System.currentTimeMillis()
             return
         }
 
-        val usageStatsManager = getSystemService(USAGE_STATS_SERVICE) as UsageStatsManager
         val endTime = System.currentTimeMillis()
-        val events = usageStatsManager.queryEvents(lastPollTime, endTime)
+        feedUsageEvents(lastPollTime, endTime, updateForeground = true)
+
+        // Trigger after 5 minutes of continuous use of one app, allowing gaps of up to
+        // 10 seconds (ContinuousUsageTracker). Once per continuous run.
+        val now = System.currentTimeMillis()
+        usageTracker.checkTrigger(now)?.let { pkg ->
+            triggerThresholdAction(pkg, usageTracker.continuousSeconds(now) ?: 0)
+        }
+
+        val activePkg = usageTracker.activePackage
+        if (activePkg != null) {
+            val durationSec = usageTracker.continuousSeconds(now) ?: 0
+            Log.d("TaskForegroundService", "Current app: $activePkg, Continuous duration: ${durationSec}s")
+            updateNotification(taskLabel, activePkg, durationSec)
+        } else {
+            // No app in foreground (e.g. Home screen or screen off)
+            updateNotification(taskLabel, "System / Home", null)
+        }
+        
+        lastPollTime = endTime
+    }
+
+    /**
+     * Feeds Android's usage events between [fromMs] and [toMs] to the continuous-use tracker.
+     * With [updateForeground], also keeps [currentForegroundPackage] (used by the reward window)
+     * up to date, as before.
+     */
+    private fun feedUsageEvents(fromMs: Long, toMs: Long, updateForeground: Boolean) {
+        val usageStatsManager = getSystemService(USAGE_STATS_SERVICE) as UsageStatsManager
+        val events = usageStatsManager.queryEvents(fromMs, toMs)
         val event = UsageEvents.Event()
 
         val resumeEvent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -132,7 +162,7 @@ class TaskForegroundService : Service() {
             @Suppress("DEPRECATION")
             UsageEvents.Event.MOVE_TO_FOREGROUND
         }
-        
+
         val pauseEvent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             UsageEvents.Event.ACTIVITY_PAUSED
         } else {
@@ -143,39 +173,16 @@ class TaskForegroundService : Service() {
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
             if (event.eventType == resumeEvent) {
-                if (event.packageName != currentForegroundPackage) {
-                    currentForegroundPackage = event.packageName
-                    currentAppStartTime = event.timeStamp
-                    thresholdTriggered = false
-                    appSwitchCount++
-                }
+                if (updateForeground) currentForegroundPackage = event.packageName
+                usageTracker.onResumed(event.packageName, event.timeStamp)
             } else if (event.eventType == pauseEvent) {
-                if (event.packageName == currentForegroundPackage) {
-                    // App went to background
+                if (updateForeground && event.packageName == currentForegroundPackage) {
+                    // App went to background (or is moving between its own screens)
                     currentForegroundPackage = null
-                    thresholdTriggered = false
                 }
+                usageTracker.onPaused(event.packageName, event.timeStamp)
             }
         }
-
-        // Always update based on the current known foreground app
-        currentForegroundPackage?.let { pkg ->
-            val durationMillis = System.currentTimeMillis() - currentAppStartTime
-            val durationSec = durationMillis / 1000
-            Log.d("TaskForegroundService", "Current app: $pkg, Continuous duration: ${durationSec}s")
-            
-            if (pkg != packageName && durationSec >= THRESHOLD_DURATION && !thresholdTriggered) {
-                triggerThresholdAction(pkg, durationSec)
-                thresholdTriggered = true
-            }
-            
-            updateNotification(taskLabel, pkg, durationSec)
-        } ?: run {
-            // No app in foreground (e.g. Home screen or screen off)
-            updateNotification(taskLabel, "System / Home", null)
-        }
-        
-        lastPollTime = endTime
     }
 
     private fun triggerThresholdAction(pkg: String, durationSec: Long) {
@@ -195,10 +202,10 @@ class TaskForegroundService : Service() {
             pkg
         }
 
-        Log.d("TaskForegroundService", "${THRESHOLD_DURATION/60}-minute threshold hit for $appName ($pkg, $appType)")
+        Log.d("TaskForegroundService", "Continuous use threshold hit for $appName ($pkg, $appType)")
 
         val taskId = currentTaskId
-        val switchCount = appSwitchCount
+        val switchCount = usageTracker.switchCount
         serviceScope.launch {
             if (!ConsentManager.hasConsented(applicationContext)) return@launch
 
@@ -309,7 +316,7 @@ class TaskForegroundService : Service() {
 
         val notification = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
             .setContentTitle("Threshold Alert")
-            .setContentText("1-minute threshold hit for $appName")
+            .setContentText("5-minute threshold hit for $appName")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
@@ -391,7 +398,6 @@ class TaskForegroundService : Service() {
         private const val EXTRA_TASK_LABEL = "extra_task_label"
         private const val EXTRA_TASK_ID = "extra_task_id"
         private const val ACTION_STOP = "action_stop"
-        private const val THRESHOLD_DURATION = 60
         private const val PROGRESS_SAVE_INTERVAL_MS = 15_000L
 
         fun startService(context: Context, taskLabel: String, taskId: Long) {
