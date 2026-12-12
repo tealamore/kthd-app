@@ -2,6 +2,7 @@ package com.tealamore.kthd.bandit
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import com.google.gson.Gson
 import com.tealamore.kthd.ConsentManager
@@ -11,6 +12,7 @@ import com.tealamore.kthd.data.BanditSnapshot
 import com.tealamore.kthd.data.DecisionSource
 import com.tealamore.kthd.data.ObservationStatus
 import com.tealamore.kthd.data.RequestType
+import com.tealamore.kthd.network.ApiClient
 import com.tealamore.kthd.network.DecisionResponse
 import com.tealamore.kthd.network.ErrorReportPayload
 import com.tealamore.kthd.network.RewardResponse
@@ -371,6 +373,83 @@ class ResilientBanditTest {
         bandit.sync()
 
         assertEquals(listOf("older", "newer"), backend.syncs.single().observations.map { it.contextId })
+    }
+
+    // --- batches: the backend takes at most 2,000 observations per sync ---------------------
+
+    /** Inserts [count] pending observations with real-looking ids, oldest first. */
+    private suspend fun insertBacklog(count: Int): List<String> {
+        val ids = List(count) { i -> "%08d-0000-4000-8000-000000000000".format(i) }
+        db.withTransaction {
+            ids.forEachIndexed { i, id -> db.observationDao().insert(observation(contextId = id, timestamp = now + i)) }
+        }
+        return ids
+    }
+
+    @Test
+    fun aBacklogOfExactlyOneBatchGoesInOneSync() = runBlocking {
+        insertBacklog(ResilientBandit.MAX_OBSERVATIONS_PER_SYNC)
+        backend.onSync = { ContractExample.bandits }
+
+        assertTrue(bandit.sync())
+
+        assertEquals(listOf(2_000), backend.syncs.map { it.observations.size })
+        assertTrue(db.observationDao().getPendingSync().isEmpty())
+    }
+
+    @Test
+    fun aBiggerBacklogGoesInBatchesOldestFirst() = runBlocking {
+        val ids = insertBacklog(4_500)
+        backend.onSync = { ContractExample.bandits }
+
+        assertTrue(bandit.sync())
+
+        assertEquals(listOf(2_000, 2_000, 500), backend.syncs.map { it.observations.size })
+        assertEquals(ids, backend.syncs.flatMap { it.observations }.map { it.contextId })
+        assertTrue(db.observationDao().getPendingSync().isEmpty())
+        assertTrue(bandit.syncFinished())
+    }
+
+    @Test
+    fun aFailedSecondBatchKeepsOnlyItsObservationsPending() = runBlocking {
+        val ids = insertBacklog(2_001)
+        backend.onSync = {
+            if (backend.syncs.size == 1) ContractExample.bandits else throw IOException("offline")
+        }
+
+        assertFalse(bandit.sync())
+
+        assertEquals(listOf(ids.last()), db.observationDao().getPendingSync().map { it.contextId })
+        assertEquals(ObservationStatus.DONE, db.observationDao().get(ids.first())!!.status)
+        assertEquals(1, backgroundSyncsScheduled)
+    }
+
+    @Test
+    fun eachBatchCarriesTheLocalBanditsWithOnlyThatBatchsRewards() = runBlocking {
+        storeSnapshot()
+        insertBacklog(2_001)
+        val firstBatch = db.observationDao().getPendingSync().take(2_000)
+        val allPending = db.observationDao().getPendingSync()
+        backend.onSync = { ContractExample.bandits }
+
+        bandit.sync()
+
+        assertEquals(LocalBandits.build(ContractExample.bandits, firstBatch).toPayload(), backend.syncs[0].localBandits)
+        assertFalse(LocalBandits.build(ContractExample.bandits, allPending).toPayload() == backend.syncs[0].localBandits)
+    }
+
+    @Test
+    fun aFullBatchFitsTheBackendsOneMegabyteLimit() = runBlocking {
+        storeSnapshot()
+        insertBacklog(2_000)
+        backend.onSync = { ContractExample.bandits }
+
+        bandit.sync()
+
+        // Sent exactly as Retrofit sends it. The study's bandits (p = 22) add about 20 KB more
+        // than this example's (p = 8), so leave that much room under 1 MiB.
+        val bytes = ApiClient.gson.toJson(backend.syncs.single()).toByteArray().size
+        assertTrue("a full batch is $bytes bytes", bytes < 1024 * 1024 - 32 * 1024)
     }
 
     @Test
