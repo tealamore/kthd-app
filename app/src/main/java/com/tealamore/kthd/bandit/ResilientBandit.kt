@@ -226,35 +226,54 @@ class ResilientBandit(
      * Uploads pending observations (if any) and stores the bandits the backend returns. Returns
      * whether the backend accepted the sync. On failure, pending observations stay pending and a
      * background retry is scheduled.
+     *
+     * A backlog of more than [MAX_OBSERVATIONS_PER_SYNC] goes up in batches, oldest first, one
+     * request after another.
      */
-    suspend fun sync(): Boolean = syncMutex.withLock {
-        if (!ConsentManager.hasConsented(appContext)) return@withLock true
+    suspend fun sync(): Boolean {
+        repeat(MAX_SYNC_BATCHES) {
+            when (syncBatch()) {
+                BatchResult.FAILED -> return false
+                BatchResult.ALL_SENT -> return true
+                BatchResult.MORE_PENDING -> Unit
+            }
+        }
+        return true
+    }
+
+    private enum class BatchResult { FAILED, ALL_SENT, MORE_PENDING }
+
+    private suspend fun syncBatch(): BatchResult = syncMutex.withLock {
+        if (!ConsentManager.hasConsented(appContext)) return@withLock BatchResult.ALL_SENT
         val generation = ConsentManager.dataGeneration(appContext)
         val pending = observations.getPendingSync()
+        val batch = pending.take(MAX_OBSERVATIONS_PER_SYNC)
         val payload = BanditSyncPayload(
             deviceId = ApiClient.getDeviceId(appContext),
-            observations = pending.map { it.toPayload() },
-            localBandits = if (pending.isEmpty()) null else loadLocalBandits(pending)?.toPayload()
+            observations = batch.map { it.toPayload() },
+            // The backend checks these against the bandits with this batch's rewards applied.
+            localBandits = if (batch.isEmpty()) null else loadLocalBandits(batch)?.toPayload()
         )
         val key = UUID.randomUUID().toString()
         val result = callDirect(requestTimeoutMs) { api().syncBandits(payload, key).also { it.validate() } }
 
         val bandits = result.getOrElse { error ->
             report(BANDIT_SYNC, "POST /bandit/sync", key, payload, error)
-            if (pending.isNotEmpty()) scheduleBackgroundSync(appContext)
-            return@withLock false
+            if (batch.isNotEmpty()) scheduleBackgroundSync(appContext)
+            return@withLock BatchResult.FAILED
         }
 
-        saveIfCurrent(generation) {
+        val saved = saveIfCurrent(generation) {
             snapshots.save(BanditSnapshot(banditsJson = gson.toJson(bandits), receivedAt = clock()))
             // Only what was sent is done. A row that changed since stays pending and goes in
             // the next sync.
-            val done = pending.filter { observations.get(it.contextId) == it }.map { it.contextId }
-            if (done.isNotEmpty()) observations.markDone(done)
+            val done = batch.filter { observations.get(it.contextId) == it }.map { it.contextId }
+            // Android 7 to 10 ship SQLite versions that allow at most 999 values in one query.
+            done.chunked(MARK_DONE_CHUNK).forEach { observations.markDone(it) }
             observations.deleteDoneBefore(clock() - DONE_RETENTION_MS)
         }
-        Log.d(TAG, "Synced ${pending.size} observation(s)")
-        true
+        Log.d(TAG, "Synced ${batch.size} of ${pending.size} pending observation(s)")
+        if (saved && pending.size > batch.size) BatchResult.MORE_PENDING else BatchResult.ALL_SENT
     }
 
     /** For [BanditSyncWorker]: whether there's nothing left to retry. */
@@ -352,6 +371,19 @@ class ResilientBandit(
         private const val TAG = "ResilientBandit"
         const val DECISION_TIMEOUT_MS = 3_000L
         const val REQUEST_TIMEOUT_MS = 10_000L
+
+        /**
+         * The most observations one /bandit/sync carries; the backend refuses more. 2,000 is
+         * about 940 KB of JSON, under the backend's 1 MiB request limit. A 2-week study can't
+         * produce more than about 4,000 observations in total, so a backlog this big is already
+         * an extreme case; anything beyond it goes in the next batch.
+         */
+        const val MAX_OBSERVATIONS_PER_SYNC = 2_000
+
+        /** Batches per [sync]: 10 × 2,000 is far more than the study can produce. */
+        private const val MAX_SYNC_BATCHES = 10
+
+        private const val MARK_DONE_CHUNK = 500
         private val DONE_RETENTION_MS = TimeUnit.DAYS.toMillis(7)
 
         // `request_type` values in error reports (CONTRACT.md, *Report Error*).
