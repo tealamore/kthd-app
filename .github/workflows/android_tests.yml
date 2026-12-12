@@ -21,14 +21,30 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      # v3's cache restore fails on GitHub's current cache service ("responded with 400"),
+      # so every run downloaded everything from Maven Central and got rate limited (429).
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v4
+
+      # Robolectric downloads its Android runtime jars into ~/.m2 itself, outside Gradle's cache.
+      - name: Cache Robolectric runtime jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: robolectric-${{ runner.os }}-
 
       - name: Make gradlew executable
         run: chmod +x gradlew
 
       - name: Run Unit & Integration Tests
-        run: ./gradlew testDebugUnitTest --stacktrace
+        # The app needs a server address to build; tests never call it.
+        # Retry downloads with backoff when Maven Central rate limits the runner.
+        run: >-
+          ./gradlew testDebugUnitTest --stacktrace
+          -Pkthd.apiBaseUrl=https://ci.invalid/
+          -Dorg.gradle.internal.repository.max.retries=6
+          -Dorg.gradle.internal.repository.initial.backoff=2000
 
       - name: Upload Test Reports
         if: always()
