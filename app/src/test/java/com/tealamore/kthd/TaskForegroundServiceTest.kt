@@ -48,6 +48,11 @@ class TaskForegroundServiceTest {
 
         val startResult = service.onStartCommand(intent, 0, 1)
         assertEquals(android.app.Service.START_STICKY, startResult)
+
+        // The persistent notification names the participant's task and nothing about app use.
+        val notification = org.robolectric.Shadows.shadowOf(service).lastForegroundNotification
+        assertEquals("Coding Feature", notification.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString())
+        assertEquals("Work session active", notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString())
     }
 
     @Test
