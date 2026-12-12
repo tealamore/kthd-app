@@ -1,4 +1,5 @@
 import java.util.Properties
+import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 
 plugins {
     alias(libs.plugins.android.application)
@@ -45,6 +46,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Measure which lines the unit tests run (JaCoCo). CI reports it and checks it doesn't drop.
+            enableUnitTestCoverage = true
+        }
         release {
             optimization {
                 enable = false
@@ -63,6 +68,17 @@ android {
     buildFeatures {
         viewBinding = true
         buildConfig = true
+    }
+}
+
+// Robolectric loads app classes in its own class loader; without these settings
+// JaCoCo misses them and reports Robolectric-tested code as uncovered.
+plugins.withId("jacoco") {
+    tasks.withType<Test>().configureEach {
+        configure<JacocoTaskExtension> {
+            isIncludeNoLocationClasses = true
+            excludes = listOf("jdk.internal.*")
+        }
     }
 }
 
