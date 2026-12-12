@@ -64,6 +64,7 @@ jobs:
           print(f"{100 * covered / (covered + missed):.2f}")
           PY
           )
+          echo "Report: $report"
           echo "Line coverage: ${total}%"
           echo "total=$total" >> "$GITHUB_OUTPUT"
           echo "### Line coverage of the app (debug unit tests): ${total}%" >> "$GITHUB_STEP_SUMMARY"
@@ -81,3 +82,99 @@ jobs:
         with:
           name: test-report
           path: app/build/reports/tests/testDebugUnitTest/
+
+  base-coverage:
+    name: Measure coverage of the base branch
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      coverage: ${{ steps.coverage.outputs.total }}
+
+    steps:
+      - name: Checkout the base branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Cache Robolectric runtime jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: robolectric-${{ runner.os }}-
+
+      # A base branch from before coverage was added has nothing to compare against.
+      # Any other failure here (a download error, a failing test on the base branch)
+      # fails the check, so a re-run is needed rather than the check passing unseen.
+      - name: Measure coverage
+        id: coverage
+        run: |
+          chmod +x gradlew
+          if ! grep -q enableUnitTestCoverage app/build.gradle.kts; then
+            echo "::notice::The base branch doesn't measure coverage yet, so there's nothing to compare against."
+            exit 0
+          fi
+          ./gradlew createDebugUnitTestCoverageReport \
+            -Pkthd.apiBaseUrl=https://ci.invalid/ \
+            -Dorg.gradle.internal.repository.max.retries=6 \
+            -Dorg.gradle.internal.repository.initial.backoff=2000
+          report=$(find app/build/reports/coverage -name report.xml | head -n 1)
+          total=$(python3 - "$report" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          line = next(c for c in root.findall("counter") if c.get("type") == "LINE")
+          covered, missed = int(line.get("covered")), int(line.get("missed"))
+          print(f"{100 * covered / (covered + missed):.2f}")
+          PY
+          )
+          echo "Line coverage of the base branch: ${total}%"
+          echo "total=$total" >> "$GITHUB_OUTPUT"
+
+  coverage-check:
+    name: Coverage must not drop
+    # Run even when a job it needs failed, so the check shows as failed, not skipped.
+    if: always() && github.event_name == 'pull_request'
+    needs: [ test, base-coverage ]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Make sure both measurements finished
+        if: needs.test.result != 'success' || needs.base-coverage.result != 'success'
+        run: |
+          echo "::error::Coverage wasn't measured (tests: ${{ needs.test.result }}, base branch: ${{ needs.base-coverage.result }}). Fix or re-run those jobs."
+          exit 1
+
+      - name: Compare with the base branch
+        env:
+          HEAD_COVERAGE: ${{ needs.test.outputs.coverage }}
+          BASE_COVERAGE: ${{ needs.base-coverage.outputs.coverage }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          ref = os.environ["BASE_REF"]
+          if not os.environ["BASE_COVERAGE"]:
+              print(f"{ref} doesn't measure coverage yet, so this check passes.")
+              sys.exit(0)
+          head = float(os.environ["HEAD_COVERAGE"])
+          base = float(os.environ["BASE_COVERAGE"])
+          change = round(head - base, 2)
+          line = f"Line coverage: {head:.2f}% here, {base:.2f}% on {ref} ({change:+.2f} points)"
+          print(line)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(f"### {line}\n")
+          if change < 0:
+              print(f"::error::Coverage dropped from {base:.2f}% to {head:.2f}%. "
+                    "Add tests for the new or changed code.")
+              sys.exit(1)
+          PY
