@@ -2,7 +2,6 @@ package com.tealamore.kthd
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Ignore
 import org.junit.Test
 
 /**
@@ -275,13 +274,8 @@ class ContinuousUsageTrackerEdgeTest {
         assertEquals(50, t.switchCount)
     }
 
-    // --- known gap in the design, left for a decision ---
+    // --- a break through several apps (design decision: still one break) ---
 
-    @Ignore(
-        "Fails today: only the one app just before the current one is remembered, so a break " +
-            "that passes through two other apps (for example the launcher and then another " +
-            "app) restarts the run even when the whole break is under 10 seconds."
-    )
     @Test
     fun aShortBreakThroughTwoOtherAppsKeepsTheRun() {
         val t = tracker()
@@ -292,5 +286,74 @@ class ContinuousUsageTrackerEdgeTest {
         t.onResumed(launcher, 2 * min + 4 * sec)
         t.onResumed(insta, 2 * min + 6 * sec)       // back after 6 s in total
         assertEquals(insta, t.checkTrigger(5 * min))
+    }
+
+    @Test
+    fun aBreakOfExactlyTenSecondsThroughThreeAppsKeepsTheRun() {
+        val t = tracker()
+        t.onResumed(insta, 0)
+        t.onPaused(insta, 2 * min)
+        t.onResumed(launcher, 2 * min)
+        t.onResumed(chat, 2 * min + 3 * sec)
+        t.onResumed(maps, 2 * min + 6 * sec)
+        t.onResumed(insta, 2 * min + 10 * sec)
+        assertEquals(insta, t.checkTrigger(5 * min))
+    }
+
+    @Test
+    fun aBreakOfTenSecondsAndOneMillisecondThroughTwoAppsStartsOver() {
+        val t = tracker()
+        t.onResumed(insta, 0)
+        t.onPaused(insta, 2 * min)
+        t.onResumed(launcher, 2 * min)
+        t.onResumed(chat, 2 * min + 5 * sec)
+        t.onResumed(insta, 2 * min + 10 * sec + 1)
+        assertNull(t.checkTrigger(5 * min))
+        assertEquals(0L, t.continuousSeconds(2 * min + 10 * sec + 1))
+    }
+
+    @Test
+    fun aRunThatAlreadyTriggeredDoesNotTriggerAgainAfterAMultiAppBreak() {
+        val t = tracker()
+        t.onResumed(insta, 0)
+        assertEquals(insta, t.checkTrigger(5 * min))
+        t.onResumed(launcher, 6 * min)
+        t.onResumed(chat, 6 * min + 2 * sec)
+        t.onResumed(insta, 6 * min + 4 * sec)
+        assertNull(t.checkTrigger(30 * min))
+    }
+
+    @Test
+    fun anAppVisitedDuringTheBreakAndKeptBecomesItsOwnRun() {
+        val t = tracker()
+        t.onResumed(insta, 0)
+        t.onResumed(launcher, 2 * min)
+        t.onResumed(chat, 2 * min + 2 * sec)        // stays in chat
+        assertEquals(chat, t.activePackage)
+        assertNull(t.checkTrigger(7 * min + 1 * sec))
+        assertEquals(chat, t.checkTrigger(7 * min + 2 * sec))
+        t.onResumed(insta, 8 * min)                 // far too late for the old run
+        assertEquals(0L, t.continuousSeconds(8 * min))
+    }
+
+    @Test
+    fun theBreakCountsFromLeavingTheAppNotFromTheLastDetour() {
+        val t = tracker()
+        t.onResumed(insta, 0)
+        t.onResumed(chat, 2 * min)                  // insta left at 2:00
+        t.onResumed(launcher, 2 * min + 9 * sec)
+        t.onResumed(insta, 2 * min + 12 * sec)      // 12 s since insta left
+        assertNull(t.checkTrigger(5 * min))
+    }
+
+    @Test
+    fun switchCountCountsEveryAppOfAMultiAppBreak() {
+        val t = tracker()
+        t.onResumed(insta, 0)                       // 1
+        t.onResumed(launcher, 1 * min)              // 2
+        t.onResumed(chat, 1 * min + 1 * sec)        // 3
+        t.onResumed(launcher, 1 * min + 2 * sec)    // 4
+        t.onResumed(insta, 1 * min + 3 * sec)       // 5, the run carries on
+        assertEquals(5, t.switchCount)
     }
 }

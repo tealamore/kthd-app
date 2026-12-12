@@ -3,9 +3,14 @@ package com.tealamore.kthd
 /**
  * Tracks how long one app has been used continuously, for the intervention trigger.
  *
- * A run of one app survives interruptions of up to [maxGapMs]: another app opening briefly,
+ * A run of one app survives interruptions of up to [maxGapMs]: other apps opening briefly,
  * the screen turning off or locking, or the app pausing and resuming as it moves between its
  * own screens. A run ends when the app is away for longer than that, and a new run starts.
+ *
+ * A break is measured from when the app left to when it came back, whatever happened in
+ * between: Instagram → launcher → Messages → launcher → Instagram in 6 seconds is one
+ * 6-second break, and the Instagram run carries on. (Study design decision, December 2026:
+ * any break of 10 seconds or less counts as a break, however many apps it passes through.)
  *
  * Fed with Android usage events (in time order) plus [interrupted] when the service sees the
  * screen off or locked. Plain Kotlin, no Android types, so it can be unit tested.
@@ -17,12 +22,13 @@ class ContinuousUsageTracker(
 ) {
     private class Run(val pkg: String, val startMs: Long, var triggered: Boolean = false)
 
+    private class Left(val run: Run, val atMs: Long)
+
     private var run: Run? = null
     /** When the current run's app stopped being in front, or null while it's in front. */
     private var awaySince: Long? = null
-    /** The run interrupted by a brief visit to another app, kept so it can resume. */
-    private var previous: Run? = null
-    private var previousLeftAt = 0L
+    /** Runs of apps left within the last [maxGapMs], by package, kept so they can resume. */
+    private val recent = HashMap<String, Left>()
 
     /** Times a different app came to the front (screens inside one app don't count). */
     var switchCount = 0
@@ -39,20 +45,16 @@ class ContinuousUsageTracker(
             awaySince = null
             return
         }
-        val prev = previous
-        if (prev != null && prev.pkg == pkg && atMs - previousLeftAt <= maxGapMs) {
-            // Back to the earlier app within the gap: its run carries on.
-            run = prev
-            previous = null
+        if (current != null) recent[current.pkg] = Left(current, awaySince ?: atMs)
+        recent.values.removeAll { atMs - it.atMs > maxGapMs }
+        val back = recent.remove(pkg)
+        if (back != null) {
+            // Back to an app left within the gap: its run carries on.
+            run = back.run
             awaySince = null
-            switchCount++
-            return
+        } else {
+            startRun(pkg, atMs)
         }
-        if (current != null) {
-            previous = current
-            previousLeftAt = awaySince ?: atMs
-        }
-        startRun(pkg, atMs)
         switchCount++
     }
 

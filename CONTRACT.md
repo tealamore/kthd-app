@@ -227,7 +227,7 @@ Notes for analysis:
 
 ### 1. Request a Decision
 
-Sent when a participant reaches the continuous app usage threshold (5 minutes of one app other than KTHD, with interruptions of up to 10 s allowed) during an active task. Sent directly with a 3 s timeout and never retried. The backend logs the context, makes the decision with the policy above, and returns it.
+Sent when a participant reaches the continuous app usage threshold (5 minutes of one app other than KTHD, with interruptions of up to 10 s allowed; an interruption is timed from leaving the app to coming back, however many other apps it passes through) during an active task. Sent directly with a 3 s timeout and never retried. The backend logs the context, makes the decision with the policy above, and returns it.
 
 * **HTTP Verb**: `POST`
 * **Path**: `/decision`
