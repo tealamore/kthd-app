@@ -3,6 +3,7 @@ package com.tealamore.kthd.network
 import android.content.Context
 import android.provider.Settings
 import com.google.gson.GsonBuilder
+import com.tealamore.kthd.BuildConfig
 import com.tealamore.kthd.bandit.Bandits
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -60,7 +61,8 @@ interface TaskApiService {
 }
 
 object ApiClient {
-    private const val BASE_URL = "http://192.168.1.22/" // Replace with real URL
+    /** Set with `kthd.apiBaseUrl` in local.properties (see app/build.gradle.kts). */
+    private val BASE_URL = BuildConfig.API_BASE_URL
 
     @Volatile
     private var appContext: Context? = null
@@ -78,6 +80,10 @@ object ApiClient {
         val builder = original.newBuilder()
         appContext?.let { ctx ->
             builder.header("X-Device-ID", getDeviceId(ctx))
+        }
+        // Shared secret the server checks when JITAI_API_KEY is set (CONTRACT.md).
+        if (BuildConfig.API_KEY.isNotEmpty()) {
+            builder.header("X-API-Key", BuildConfig.API_KEY)
         }
         chain.proceed(builder.build())
     }
