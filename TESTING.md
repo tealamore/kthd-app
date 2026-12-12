@@ -31,7 +31,7 @@ This document outlines the testing policy, architecture guidelines, and test exe
   - `ParticipantDataDeletionIntegrationTest`: "Delete My Data" -> consent withdrawn, collection stopped, local data, local bandit copies and queued requests wiped -> deletion sent before any re-consent.
 
 ### 3. Continuous Integration (`.github/workflows/android_tests.yml`)
-* **Automated Workflow**: Executes `./gradlew app:testDebugUnitTest` on every push and pull request.
+* **Automated Workflow**: Executes `./gradlew createDebugUnitTestCoverageReport` (which runs `app:testDebugUnitTest`) on every push and pull request, and shows line coverage in the run summary.
 * **Java Toolchain**: Enforces JDK 17 (`JavaLanguageVersion.of(17)`).
 
 ---
@@ -42,6 +42,12 @@ To run the full unit and integration test suite locally via Gradle:
 
 ```bash
 ./gradlew app:testDebugUnitTest
+```
+
+To also measure line coverage (HTML report in `app/build/reports/coverage/test/debug/`):
+
+```bash
+./gradlew createDebugUnitTestCoverageReport
 ```
 
 ---
