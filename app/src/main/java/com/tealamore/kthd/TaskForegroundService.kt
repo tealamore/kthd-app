@@ -125,7 +125,8 @@ class TaskForegroundService : Service() {
         feedUsageEvents(lastPollTime, endTime, updateForeground = true)
 
         // Trigger after 5 minutes of continuous use of one app, allowing gaps of up to
-        // 10 seconds (ContinuousUsageTracker). Once per continuous run.
+        // 10 seconds, then again 5 minutes after each reward window closes while the run
+        // goes on (ContinuousUsageTracker).
         val now = System.currentTimeMillis()
         usageTracker.checkTrigger(now)?.let { pkg ->
             triggerThresholdAction(pkg, usageTracker.continuousSeconds(now) ?: 0)
