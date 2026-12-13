@@ -23,30 +23,45 @@
             android:padding="22dp"
             android:src="@drawable/ic_timer"
             app:tint="?attr/colorOnPrimaryContainer"
-            app:layout_constraintBottom_toTopOf="@id/button_start_new"
+            app:layout_constraintBottom_toTopOf="@id/text_how_it_works"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent"
             app:layout_constraintVertical_chainStyle="packed" />
+
+        <TextView
+            android:id="@+id/text_how_it_works"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:gravity="center"
+            android:text="@string/home_how_it_works"
+            android:textAppearance="?attr/textAppearanceBodyLarge"
+            android:textColor="?attr/colorOnSurfaceVariant"
+            app:layout_constraintBottom_toTopOf="@id/button_start_new"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toBottomOf="@id/image_home_icon" />
 
         <Button
             android:id="@+id/button_start_new"
             style="@style/Widget.KTHD.Button.Main"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginTop="40dp"
+            android:layout_marginTop="32dp"
             android:text="Start New Task"
             app:layout_constraintBottom_toTopOf="@id/button_view_completed"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toBottomOf="@id/image_home_icon" />
+            app:layout_constraintTop_toBottomOf="@id/text_how_it_works" />
 
         <Button
             android:id="@+id/button_view_completed"
-            style="@style/Widget.KTHD.Button.Second"
-            android:layout_width="0dp"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="8dp"
+            android:minHeight="48dp"
             android:text="View Completed Tasks"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
