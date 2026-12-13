@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.tealamore.kthd.bandit.AppCategory
@@ -23,12 +24,14 @@ import com.tealamore.kthd.bandit.ResilientBandit
 import com.tealamore.kthd.bandit.RewardWindowRecovery
 import com.tealamore.kthd.data.AppDatabase
 import com.tealamore.kthd.data.ObservationStatus
+import com.tealamore.kthd.data.Task
 import com.tealamore.kthd.network.ApiClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -40,7 +43,7 @@ class TaskForegroundService : Service() {
     private var lastPollTime = System.currentTimeMillis()
     private var currentForegroundPackage: String? = null
     private val usageTracker by lazy { ContinuousUsageTracker(ownPackage = packageName) }
-    private var currentTaskId: Long = -1
+    private var currentTaskId: Long = NO_TASK
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
@@ -51,7 +54,7 @@ class TaskForegroundService : Service() {
         }
 
         val taskLabel = intent?.getStringExtra(EXTRA_TASK_LABEL) ?: "Active Task"
-        currentTaskId = intent?.getLongExtra(EXTRA_TASK_ID, -1) ?: -1
+        val intentTaskId = intent?.getLongExtra(EXTRA_TASK_ID, NO_TASK) ?: NO_TASK
         createNotificationChannel()
         val notification = createNotification(taskLabel)
         
@@ -73,13 +76,48 @@ class TaskForegroundService : Service() {
             return START_NOT_STICKY
         }
 
-        if (pollingJob == null || pollingJob?.isCompleted == true) {
-            startPolling(taskLabel)
-        }
         resumeRewardWindows()
+
+        if (intentTaskId != NO_TASK) {
+            currentTaskId = intentTaskId
+            startTracking(taskLabel)
+        } else {
+            // A sticky restart: Android re-created the service without the intent that named
+            // the task. Pick up the task that is still active, or stop if there is none, so
+            // nothing is tracked outside a task or logged without one.
+            serviceScope.launch {
+                val active = try {
+                    activeTaskLookup(applicationContext)
+                } catch (e: Exception) {
+                    Log.e("TaskForegroundService", "Couldn't look up the active task after a restart", e)
+                    null
+                }
+                withContext(Dispatchers.Main) {
+                    if (active == null) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    } else {
+                        currentTaskId = active.id
+                        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
+                            .notify(NOTIFICATION_ID, createNotification(active.label))
+                        startTracking(active.label)
+                    }
+                }
+            }
+        }
 
         return START_STICKY
     }
+
+    private fun startTracking(taskLabel: String) {
+        if (pollingJob == null || pollingJob?.isCompleted == true) {
+            startPolling(taskLabel)
+        }
+    }
+
+    /** The task this service is tracking, or [NO_TASK] before one is known. */
+    @VisibleForTesting
+    internal val trackedTaskId: Long get() = currentTaskId
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -198,6 +236,8 @@ class TaskForegroundService : Service() {
         Log.d("TaskForegroundService", "Continuous use threshold hit for $appName ($pkg, $appType)")
 
         val taskId = currentTaskId
+        // No decision without a task to attach it to (the task is looked up after a restart).
+        if (taskId == NO_TASK) return
         val switchCount = usageTracker.switchCount
         serviceScope.launch {
             if (!ConsentManager.hasConsented(applicationContext)) return@launch
@@ -376,6 +416,14 @@ class TaskForegroundService : Service() {
         private const val EXTRA_TASK_ID = "extra_task_id"
         private const val ACTION_STOP = "action_stop"
         private const val PROGRESS_SAVE_INTERVAL_MS = 15_000L
+        /** No task known: the intent didn't name one, or a restart hasn't looked it up yet. */
+        const val NO_TASK = -1L
+
+        /** Finds the participant's active task after a sticky restart. Replaced in tests. */
+        @VisibleForTesting
+        internal var activeTaskLookup: suspend (Context) -> Task? = { context ->
+            AppDatabase.getDatabase(context).taskDao().getActiveTask()
+        }
 
         fun startService(context: Context, taskLabel: String, taskId: Long) {
             val intent = Intent(context, TaskForegroundService::class.java).apply {
