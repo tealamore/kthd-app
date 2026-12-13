@@ -4,6 +4,7 @@ import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
@@ -358,6 +359,7 @@ class TaskForegroundService : Service() {
             .setStyle(NotificationCompat.BigTextStyle().bigText(CHECK_IN_TEXT))
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(openAppIntent())
             .setAutoCancel(true)
             .build()
 
@@ -402,13 +404,31 @@ class TaskForegroundService : Service() {
             .setContentTitle(taskLabel)
             .setContentText(SESSION_TEXT)
             .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentIntent(openAppIntent())
             .setOngoing(true)
             .build()
+    }
+
+    /**
+     * What tapping either notification does: opens KTHD the way its home screen icon does. If
+     * the app is already open in the background it comes back as it was; otherwise it starts
+     * fresh, and the home screen goes straight to the active task.
+     */
+    private fun openAppIntent(): PendingIntent {
+        val intent = Intent(this, MainActivity::class.java)
+            .setAction(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        return PendingIntent.getActivity(
+            this, OPEN_APP_REQUEST_CODE, intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
     }
 
     companion object {
         private const val NOTIFICATION_ID = 1001
         private const val ALERT_NOTIFICATION_ID = 1002
+        private const val OPEN_APP_REQUEST_CODE = 0
         private const val CHANNEL_ID = "active_task_channel"
         private const val ALERT_CHANNEL_ID = "threshold_alert_channel"
         private const val SESSION_TEXT = "Work session active"
