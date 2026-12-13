@@ -91,11 +91,6 @@ jobs:
           name: screenshots
           path: app/build/screenshots/
 
-      # TEMPORARY: prints the Home screenshot so it can be copied into the pull request description.
-      - name: Print screenshots
-        if: always()
-        run: for f in app/build/screenshots/3_home*.png; do echo "SHOT $(basename "$f") $(base64 -w0 "$f")"; done
-
   base-coverage:
     name: Measure coverage of the base branch
     if: github.event_name == 'pull_request'
