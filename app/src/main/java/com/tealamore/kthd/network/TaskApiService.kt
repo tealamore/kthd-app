@@ -49,6 +49,12 @@ interface TaskApiService {
         @Header(IDEMPOTENCY_KEY_HEADER) idempotencyKey: String
     ): DeleteParticipantResponse
 
+    @POST("task")
+    suspend fun sendTask(
+        @Body payload: TaskPayload,
+        @Header(IDEMPOTENCY_KEY_HEADER) idempotencyKey: String
+    ): TaskResponse
+
     @POST("error")
     suspend fun reportError(
         @Body payload: ErrorReportPayload,

@@ -126,6 +126,22 @@ data class ErrorReportPayload(
     @SerializedName("occurred_at_utc") val occurredAtUtc: String
 )
 
+/** Body of `POST /task`: one completed task. */
+data class TaskPayload(
+    @SerializedName("device_id") val deviceId: String,
+    @SerializedName("task_id") val taskId: Long,
+    @SerializedName("task_name") val taskName: String,
+    @SerializedName("focused_task") val focusedTask: Boolean,
+    @SerializedName("started_at") val startedAt: Long,
+    @SerializedName("completed_at") val completedAt: Long,
+    /** Seconds each app category was in the foreground during the task. */
+    @SerializedName("app_category_seconds") val appCategorySeconds: Map<String, Long>
+)
+
+data class TaskResponse(
+    @SerializedName("success") val success: Boolean = true
+)
+
 data class ErrorReportResponse(
     @SerializedName("success") val success: Boolean = true
 )
