@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.google.gson.Gson
-import com.google.gson.JsonParser
+import com.google.gson.JsonObject
 import com.tealamore.kthd.bandit.UsageEventRecord
 import com.tealamore.kthd.data.AppDatabase
 import com.tealamore.kthd.data.RequestType
@@ -154,7 +154,8 @@ class TaskRecordTest {
 
     @Test
     fun payloadUsesTheContractsFieldNames() {
-        val json = JsonParser.parseString(Gson().toJson(TaskRecord.payload("dev1", completedTask(), mapOf("VIDEO" to 5L)))).asJsonObject
+        val gson = Gson()
+        val json = gson.fromJson(gson.toJson(TaskRecord.payload("dev1", completedTask(), mapOf("VIDEO" to 5L))), JsonObject::class.java)
         assertEquals(
             setOf("device_id", "task_id", "task_name", "focused_task", "started_at", "completed_at", "app_category_seconds"),
             json.keySet()
