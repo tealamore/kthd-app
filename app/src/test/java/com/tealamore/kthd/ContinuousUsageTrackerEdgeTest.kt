@@ -31,11 +31,12 @@ class ContinuousUsageTrackerEdgeTest {
     }
 
     @Test
-    fun aRunTriggersOnlyOnceHoweverLongItLasts() {
+    fun aLongRunTriggersEveryTenMinutesAfterTheFirstFive() {
+        // 5 minutes, then 5 after each 5-minute reward window: 5, 15, 25, ... 115.
         val t = tracker()
         t.onResumed(insta, 0)
-        assertEquals(insta, t.checkTrigger(5 * min))
-        for (m in 6..120) assertNull(t.checkTrigger(m * min))
+        val fired = (1..120).filter { t.checkTrigger(it * min) != null }
+        assertEquals((5..115 step 10).toList(), fired)
         assertEquals(120L * 60, t.continuousSeconds(120 * min))
     }
 
@@ -58,7 +59,8 @@ class ContinuousUsageTrackerEdgeTest {
         t.onPaused(insta, 6 * min)
         t.onResumed(chat, 6 * min)
         t.onResumed(insta, 6 * min + 5 * sec)
-        assertNull(t.checkTrigger(20 * min))
+        assertNull(t.checkTrigger(15 * min - 1))      // same run: no new decision early
+        assertEquals(insta, t.checkTrigger(15 * min)) // next one is still due at 15 minutes
     }
 
     @Test
@@ -313,14 +315,15 @@ class ContinuousUsageTrackerEdgeTest {
     }
 
     @Test
-    fun aRunThatAlreadyTriggeredDoesNotTriggerAgainAfterAMultiAppBreak() {
+    fun aMultiAppBreakDoesNotMoveTheNextDecision() {
         val t = tracker()
         t.onResumed(insta, 0)
         assertEquals(insta, t.checkTrigger(5 * min))
         t.onResumed(launcher, 6 * min)
         t.onResumed(chat, 6 * min + 2 * sec)
         t.onResumed(insta, 6 * min + 4 * sec)
-        assertNull(t.checkTrigger(30 * min))
+        assertNull(t.checkTrigger(15 * min - 1))
+        assertEquals(insta, t.checkTrigger(15 * min))
     }
 
     @Test

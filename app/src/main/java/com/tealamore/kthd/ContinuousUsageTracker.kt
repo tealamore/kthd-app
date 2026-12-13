@@ -1,5 +1,7 @@
 package com.tealamore.kthd
 
+import com.tealamore.kthd.data.Observation
+
 /**
  * Tracks how long one app has been used continuously, for the intervention trigger.
  *
@@ -12,6 +14,17 @@ package com.tealamore.kthd
  * 6-second break, and the Instagram run carries on. (Study design decision, December 2026:
  * any break of 10 seconds or less counts as a break, however many apps it passes through.)
  *
+ * The first decision comes after [thresholdMs] (5 minutes) of a run. If the run goes on, the
+ * next one comes [thresholdMs] after the previous decision's reward window closes: the window
+ * lasts [rewardWindowMs] (5 minutes) from the decision, so in one long run of Instagram the
+ * bandit is asked at about 5, 15, 25, 35 minutes and so on. Windows never overlap, and each
+ * decision's continuous_duration tells the bandit how long the run has lasted. A run that ends
+ * (a break longer than [maxGapMs]) starts the count again from zero. (Study design decision,
+ * December 13, 2026: "5 minutes after the previous decision-reward window closes".)
+ *
+ * The run lives only in memory, so if Android kills and restarts the service, the next run
+ * starts counting from the restart.
+ *
  * Fed with Android usage events (in time order) plus [interrupted] when the service sees the
  * screen off or locked. Plain Kotlin, no Android types, so it can be unit tested.
  */
@@ -19,8 +32,10 @@ class ContinuousUsageTracker(
     private val ownPackage: String,
     private val thresholdMs: Long = THRESHOLD_MS,
     private val maxGapMs: Long = MAX_GAP_MS,
+    private val rewardWindowMs: Long = REWARD_WINDOW_MS,
 ) {
-    private class Run(val pkg: String, val startMs: Long, var triggered: Boolean = false)
+    /** One app's run. [nextTriggerMs] is when the bandit should next be asked about it. */
+    private class Run(val pkg: String, val startMs: Long, var nextTriggerMs: Long)
 
     private class Left(val run: Run, val atMs: Long)
 
@@ -72,19 +87,20 @@ class ContinuousUsageTracker(
         run?.takeIf { awaySince == null }?.let { (nowMs - it.startMs) / 1000 }
 
     /**
-     * The app to trigger for, once per run: in front, not this app, and used continuously
-     * for at least the threshold. Marks the run as triggered.
+     * The app to ask the bandit about now, or null: in front, not this app, and its run has
+     * reached its next decision time (see the class comment). A decision moves that time to
+     * [thresholdMs] after its reward window closes, so each decision is returned once.
      */
     fun checkTrigger(nowMs: Long): String? {
         val current = run ?: return null
-        if (awaySince != null || current.triggered || current.pkg == ownPackage) return null
-        if (nowMs - current.startMs < thresholdMs) return null
-        current.triggered = true
+        if (awaySince != null || current.pkg == ownPackage) return null
+        if (nowMs < current.nextTriggerMs) return null
+        current.nextTriggerMs = nowMs + rewardWindowMs + thresholdMs
         return current.pkg
     }
 
     private fun startRun(pkg: String, atMs: Long) {
-        run = Run(pkg, atMs)
+        run = Run(pkg, atMs, nextTriggerMs = atMs + thresholdMs)
         awaySince = null
     }
 
@@ -93,5 +109,7 @@ class ContinuousUsageTracker(
         const val THRESHOLD_MS = 5 * 60 * 1000L
         /** Longest interruption that doesn't end a run: 10 seconds. */
         const val MAX_GAP_MS = 10 * 1000L
+        /** How long a decision's reward window lasts: 5 minutes ([Observation.REWARD_WINDOW_MS]). */
+        const val REWARD_WINDOW_MS = Observation.REWARD_WINDOW_MS
     }
 }
