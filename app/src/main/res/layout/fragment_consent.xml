@@ -12,8 +12,8 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:text="@string/consent_title"
-        android:textSize="24sp"
-        android:textStyle="bold"
+        android:textAppearance="?attr/textAppearanceHeadlineSmall"
+        android:textColor="?attr/colorOnSurface"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
@@ -35,11 +35,13 @@
             android:layout_height="wrap_content"
             android:lineSpacingExtra="6dp"
             android:text="@string/consent_body"
-            android:textSize="15sp" />
+            android:textAppearance="?attr/textAppearanceBodyMedium"
+            android:textColor="?attr/colorOnSurface" />
     </androidx.core.widget.NestedScrollView>
 
     <Button
         android:id="@+id/button_agree"
+        style="@style/Widget.KTHD.Button.Main"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:text="@string/consent_agree_button"
@@ -49,7 +51,7 @@
 
     <Button
         android:id="@+id/button_decline"
-        style="@style/Widget.Material3.Button.OutlinedButton"
+        style="@style/Widget.KTHD.Button.Second"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"

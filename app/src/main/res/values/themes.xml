@@ -1,9 +1,41 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <!-- Base application theme. -->
+    <!-- Base application theme. Colors come from colors.xml, with dark versions in values-night. -->
     <style name="Base.Theme.KTHD" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- Customize your light theme here. -->
-        <!-- <item name="colorPrimary">@color/my_light_primary</item> -->
+        <item name="colorPrimary">@color/kthd_primary</item>
+        <item name="colorOnPrimary">@color/kthd_on_primary</item>
+        <item name="colorPrimaryContainer">@color/kthd_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/kthd_on_primary_container</item>
+        <item name="colorSecondary">@color/kthd_secondary</item>
+        <item name="colorOnSecondary">@color/kthd_on_secondary</item>
+        <item name="colorSecondaryContainer">@color/kthd_secondary_container</item>
+        <item name="colorOnSecondaryContainer">@color/kthd_on_secondary_container</item>
+        <item name="android:colorBackground">@color/kthd_background</item>
+        <item name="colorOnBackground">@color/kthd_on_background</item>
+        <item name="colorSurface">@color/kthd_surface</item>
+        <item name="colorOnSurface">@color/kthd_on_surface</item>
+        <item name="colorSurfaceVariant">@color/kthd_surface_variant</item>
+        <item name="colorOnSurfaceVariant">@color/kthd_on_surface_variant</item>
+        <item name="colorSurfaceContainerLow">@color/kthd_surface_container_low</item>
+        <item name="colorSurfaceContainer">@color/kthd_surface_container</item>
+        <item name="colorSurfaceContainerHigh">@color/kthd_surface_container_high</item>
+        <item name="colorSurfaceContainerHighest">@color/kthd_surface_container_highest</item>
+        <item name="colorOutline">@color/kthd_outline</item>
+        <item name="colorOutlineVariant">@color/kthd_outline_variant</item>
+        <item name="colorError">@color/kthd_error</item>
+        <item name="colorOnError">@color/kthd_on_error</item>
     </style>
 
     <style name="Theme.KTHD" parent="Base.Theme.KTHD" />
+
+    <!-- The main action on a screen: a full-width filled button. -->
+    <style name="Widget.KTHD.Button.Main" parent="Widget.Material3.Button">
+        <item name="android:minHeight">56dp</item>
+        <item name="android:textAppearance">?attr/textAppearanceLabelLarge</item>
+    </style>
+
+    <!-- A second action beside the main one. -->
+    <style name="Widget.KTHD.Button.Second" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:minHeight">56dp</item>
+        <item name="android:textAppearance">?attr/textAppearanceLabelLarge</item>
+    </style>
 </resources>

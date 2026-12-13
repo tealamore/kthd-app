@@ -9,24 +9,28 @@
 
     <ImageView
         android:id="@+id/image_permission_icon"
-        android:layout_width="80dp"
-        android:layout_height="80dp"
-        android:layout_marginTop="64dp"
-        android:src="@android:drawable/ic_dialog_info"
+        android:layout_width="96dp"
+        android:layout_height="96dp"
+        android:layout_marginTop="48dp"
+        android:background="@drawable/bg_icon_circle"
+        android:backgroundTint="?attr/colorPrimaryContainer"
+        android:padding="22dp"
+        android:src="@drawable/ic_timer"
         android:contentDescription="@null"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent"
-        app:tint="?attr/colorPrimary" />
+        app:tint="?attr/colorOnPrimaryContainer" />
 
     <TextView
         android:id="@+id/text_permission_title"
-        android:layout_width="wrap_content"
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginTop="24dp"
+        android:layout_marginTop="32dp"
+        android:gravity="center"
         android:text="@string/usage_access_required_title"
-        android:textSize="20sp"
-        android:textStyle="bold"
+        android:textAppearance="?attr/textAppearanceHeadlineSmall"
+        android:textColor="?attr/colorOnSurface"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/image_permission_icon" />
@@ -37,15 +41,18 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="16dp"
         android:gravity="center"
+        android:lineSpacingExtra="2dp"
         android:text="@string/usage_access_required_description"
-        android:textSize="16sp"
+        android:textAppearance="?attr/textAppearanceBodyLarge"
+        android:textColor="?attr/colorOnSurfaceVariant"
         app:layout_constraintTop_toBottomOf="@id/text_permission_title" />
 
     <Button
         android:id="@+id/button_grant_permission"
-        android:layout_width="wrap_content"
+        style="@style/Widget.KTHD.Button.Main"
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginTop="32dp"
+        android:layout_marginTop="40dp"
         android:text="@string/grant_permission_button"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"

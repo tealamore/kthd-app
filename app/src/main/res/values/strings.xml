@@ -4,6 +4,7 @@
     <!-- Strings used for fragments for navigation -->
     <string name="home_fragment_label">Home</string>
     <string name="create_task_fragment_label">Create Task</string>
+    <string name="home_how_it_works">Start a task and KTHD may check in.</string>
     <string name="focused_task_label">Focused Task</string>
     <string name="usage_access_required_title">Usage Access Required</string>
     <string name="usage_access_required_description">This app needs Usage Access to help you track your time effectively. Please grant this permission in the system settings.</string>

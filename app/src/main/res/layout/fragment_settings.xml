@@ -4,7 +4,8 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:padding="16dp"
+    android:paddingHorizontal="24dp"
+    android:paddingVertical="24dp"
     tools:context=".SettingsFragment">
 
     <LinearLayout
@@ -17,8 +18,8 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/description_label"
-            android:textSize="18sp"
-            android:textStyle="bold" />
+            android:textAppearance="?attr/textAppearanceTitleMedium"
+            android:textColor="?attr/colorOnSurface" />
 
         <TextView
             android:id="@+id/text_description"
@@ -28,24 +29,24 @@
             android:layout_marginBottom="12dp"
             android:lineSpacingExtra="4dp"
             android:text="@string/unenroll_description"
-            android:textColor="?android:attr/textColorSecondary"
-            android:textSize="14sp" />
+            android:textAppearance="?attr/textAppearanceBodyMedium"
+            android:textColor="?attr/colorOnSurfaceVariant" />
 
         <TextView
             android:id="@+id/text_android_id"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:textSize="16sp"
-            android:textStyle="bold"
+            android:textAppearance="?attr/textAppearanceTitleSmall"
+            android:textColor="?attr/colorOnSurface"
             tools:text="Android ID: 1234567890abcdef" />
 
         <Button
             android:id="@+id/button_delete_participant_data"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="wrap_content"
+            style="@style/Widget.KTHD.Button.Second"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="24dp"
             android:text="@string/delete_data_button_label"
             android:textColor="?attr/colorError"
             app:strokeColor="?attr/colorError" />
