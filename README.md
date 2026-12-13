@@ -48,7 +48,7 @@ The study learns two things from this:
 
 ## Data
 
-Data is collected only after consent, and only while a task is active.
+Data is collected only after consent, and only while a task is active. The one exception: if a task ends while a 5-minute measuring window is still running, the app finishes that window afterwards from Android's usage history.
 
 ### Sent to the study server
 
@@ -75,7 +75,7 @@ The app category is one of Android's own app categories: game, audio, video, ima
 - Names, email addresses, or any other contact details.
 - What happens inside other apps: no messages, screens, typing, websites or content.
 - Location, contacts, photos, microphone or camera.
-- Anything while no task is active, or before consent.
+- Anything before consent, or while no task is active (apart from finishing a measuring window, as above).
 
 ## Consent and withdrawal
 
