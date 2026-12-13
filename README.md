@@ -36,7 +36,7 @@ The study learns two things from this:
    > **Quick check-in**
    > You've been here a little while. Is this still what you want to be doing?
 
-   These are the only two notifications the app shows.
+   These are the only two notifications the app shows. Tapping either one opens KTHD, which goes straight to the current task. The check-in is only a notification; there is no check-in screen.
 6. **Settings.** Settings shows the participant ID and the **Delete My Data** button (see [Consent and withdrawal](#consent-and-withdrawal)).
 
 ### When a check-in can happen
@@ -110,7 +110,7 @@ The decision uses a *contextual bandit*: a program that repeatedly picks between
    - a third for leaving the app,
    - a third for how quickly they left (full marks for leaving at once, nothing for staying all 5 minutes).
 
-   Locking the phone counts as leaving the app, so locking it quickly scores close to 1, and staying in the app the whole time scores 0. The equal thirds are a placeholder that may change.
+   Opening another app, KTHD included (for example by tapping the check-in), counts as leaving the app. So does locking the phone, so locking it quickly scores close to 1, and staying in the app the whole time scores 0. The equal thirds are a placeholder that may change.
 2. **Learn from the score.** The bandit is a Bayesian linear regression: for each situation, it keeps a best guess of how much a check-in changes the score, and how sure it is of that guess. Each new score sharpens the guess for that situation.
 3. **Decide.** The bandit works out how likely it is, given everything it has seen, that checking in leads to a better score, and checks in with that probability (*Thompson sampling*). At the start it knows nothing, so it checks in half the time.
 4. **Shared and personal learning.** There is one shared bandit that learns from all participants, and one personal bandit per participant. Each decision weighs the two equally, so a participant benefits from what works for everyone while their own pattern still counts.

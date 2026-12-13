@@ -2,12 +2,14 @@ package com.tealamore.kthd
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -126,5 +128,37 @@ class TaskForegroundServiceCheckInTest {
 
         assertEquals(Service.START_NOT_STICKY, result)
         assertTrue(shadowOf(service).isStoppedBySelf)
+    }
+
+    /** The activity a notification's tap opens, checked to be KTHD's main screen. */
+    private fun assertTapOpensTheApp(notification: Notification) {
+        val tap: PendingIntent? = notification.contentIntent
+        assertNotNull("tapping the notification should open the app", tap)
+        val shadow = shadowOf(tap)
+        assertTrue(shadow.isActivityIntent)
+        val opened = shadow.savedIntent
+        assertEquals(MainActivity::class.java.name, opened.component?.className)
+        assertEquals(Intent.ACTION_MAIN, opened.action)
+        assertTrue(opened.hasCategory(Intent.CATEGORY_LAUNCHER))
+        assertTrue(opened.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+    }
+
+    @Test
+    fun tappingTheCheckInOpensTheApp() {
+        showCheckIn()
+
+        assertTapOpensTheApp(checkIns().single())
+    }
+
+    @Test
+    fun tappingTheSessionNotificationOpensTheApp() {
+        ConsentManager.setConsented(context, true)
+        val start = Intent(context, TaskForegroundService::class.java).apply {
+            putExtra("extra_task_label", "Write report")
+            putExtra("extra_task_id", 3L)
+        }
+        service.onStartCommand(start, 0, 1)
+
+        assertTapOpensTheApp(shadowOf(service).lastForegroundNotification)
     }
 }
