@@ -8,10 +8,10 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
-import androidx.appcompat.view.ContextThemeWrapper
+import android.os.Looper
+import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import androidx.test.core.app.ApplicationProvider
 import com.google.android.material.appbar.AppBarLayout
 import com.google.android.material.appbar.MaterialToolbar
 import com.tealamore.kthd.R
@@ -26,10 +26,13 @@ import com.tealamore.kthd.databinding.ItemCompletedTaskBinding
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.time.Duration
 
 /**
  * Draws each screen participants see, with sample content, to a PNG in `app/build/screenshots/`.
@@ -40,11 +43,20 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w393dp-h852dp-xhdpi")
-class ScreenRenderTest {
+open class ScreenRenderTest {
 
-    private val context: Context =
-        ContextThemeWrapper(ApplicationProvider.getApplicationContext<Context>(), R.style.Theme_KTHD)
-    private val inflater = LayoutInflater.from(context)
+    /** Added to each file name, so the dark versions sit beside the light ones. */
+    protected open val suffix = ""
+
+    // A real AppCompat activity, so buttons and other widgets inflate as the app's Material
+    // versions, the way they do inside MainActivity.
+    private val activity: AppCompatActivity by lazy {
+        val controller = Robolectric.buildActivity(AppCompatActivity::class.java)
+        controller.get().setTheme(R.style.Theme_KTHD)
+        controller.setup().get()
+    }
+    private val context: Context get() = activity
+    private val inflater: LayoutInflater get() = activity.layoutInflater
 
     private fun render(name: String, title: String, content: View) {
         val metrics = context.resources.displayMetrics
@@ -60,6 +72,9 @@ class ScreenRenderTest {
         appBar.addView(toolbar, ViewGroup.LayoutParams.MATCH_PARENT, actionBarSize())
         screen.addView(appBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         screen.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        activity.setContentView(screen)
+        // Let text field labels and other animations settle.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
 
         // Two passes so lists and constraint chains settle.
         repeat(2) {
@@ -77,7 +92,7 @@ class ScreenRenderTest {
         assertTrue("$name drew nothing", pixels.distinct().size > 1)
 
         val dir = File("build/screenshots").apply { mkdirs() }
-        File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        File(dir, "$name$suffix.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     private fun themeColor(attr: Int): Int {
@@ -160,4 +175,10 @@ class ScreenRenderTest {
         binding.textAndroidId.text = context.getString(R.string.android_id_label, "3f9a1c27b84e5d06")
         render("7_settings", "Settings", binding.root)
     }
+}
+
+/** The same screens in dark mode. */
+@Config(sdk = [34], qualifiers = "w393dp-h852dp-night-xhdpi")
+class ScreenRenderNightTest : ScreenRenderTest() {
+    override val suffix = "_dark"
 }
