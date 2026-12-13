@@ -22,6 +22,10 @@ import com.tealamore.kthd.data.Observation
  * (a break longer than [maxGapMs]) starts the count again from zero. (Study design decision,
  * December 13, 2026: "5 minutes after the previous decision-reward window closes".)
  *
+ * Runs of KTHD itself and of [ignoredPackages] (the phone's home screen apps) never trigger:
+ * sitting on the home screen isn't using an app. They still count as other apps, so 10 seconds
+ * on the home screen ends an Instagram run as before. (Study design decision, December 13, 2026.)
+ *
  * The run lives only in memory, so if Android kills and restarts the service, the next run
  * starts counting from the restart.
  *
@@ -33,6 +37,7 @@ class ContinuousUsageTracker(
     private val thresholdMs: Long = THRESHOLD_MS,
     private val maxGapMs: Long = MAX_GAP_MS,
     private val rewardWindowMs: Long = REWARD_WINDOW_MS,
+    private val ignoredPackages: Set<String> = emptySet(),
 ) {
     /** One app's run. [nextTriggerMs] is when the bandit should next be asked about it. */
     private class Run(val pkg: String, val startMs: Long, var nextTriggerMs: Long)
@@ -87,13 +92,14 @@ class ContinuousUsageTracker(
         run?.takeIf { awaySince == null }?.let { (nowMs - it.startMs) / 1000 }
 
     /**
-     * The app to ask the bandit about now, or null: in front, not this app, and its run has
+     * The app to ask the bandit about now, or null: in front, not this app or a home screen
+     * app, and its run has
      * reached its next decision time (see the class comment). A decision moves that time to
      * [thresholdMs] after its reward window closes, so each decision is returned once.
      */
     fun checkTrigger(nowMs: Long): String? {
         val current = run ?: return null
-        if (awaySince != null || current.pkg == ownPackage) return null
+        if (awaySince != null || current.pkg == ownPackage || current.pkg in ignoredPackages) return null
         if (nowMs < current.nextTriggerMs) return null
         current.nextTriggerMs = nowMs + rewardWindowMs + thresholdMs
         return current.pkg
