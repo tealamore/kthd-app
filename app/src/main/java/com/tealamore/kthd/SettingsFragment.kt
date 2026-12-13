@@ -7,10 +7,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.fragment.app.Fragment
-import androidx.fragment.app.viewModels
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.fragment.findNavController
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.tealamore.kthd.databinding.FragmentSettingsBinding
@@ -23,8 +20,6 @@ class SettingsFragment : Fragment() {
 
     private var _binding: FragmentSettingsBinding? = null
     private val binding get() = _binding!!
-
-    private val viewModel: TaskViewModel by viewModels()
 
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?,
@@ -52,21 +47,6 @@ class SettingsFragment : Fragment() {
                     dialog.dismiss()
                 }
                 .show()
-        }
-
-        viewLifecycleOwner.lifecycleScope.launch {
-            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                launch {
-                    viewModel.getAllTasks().collect { tasks ->
-                        binding.textTasksDump.text = tasks.joinToString("\n\n")
-                    }
-                }
-                launch {
-                    viewModel.getAllObservations().collect { observations ->
-                        binding.textPayloadsDump.text = observations.joinToString("\n\n")
-                    }
-                }
-            }
         }
     }
 
