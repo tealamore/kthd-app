@@ -1,9 +1,13 @@
 package com.tealamore.kthd
 
 import android.content.Context
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.test.core.app.ApplicationProvider
 import com.tealamore.kthd.network.ApiClient
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -50,5 +54,28 @@ class SettingsFragmentTest {
 
         assertTrue(fragment.isAdded)
         assertNotNull(fragment.view)
+    }
+
+    // Pilot participants must not see the study data stored on the phone (Dec 13 decision).
+    @Test
+    fun settingsShowsNoStoredTasksOrObservations() {
+        val activity = Robolectric.buildActivity(AppCompatActivity::class.java).setup().get()
+        val fragment = SettingsFragment()
+        activity.supportFragmentManager.beginTransaction()
+            .add(android.R.id.content, fragment, "SettingsFragment")
+            .commitNow()
+
+        val texts = allTexts(fragment.requireView())
+        for (debugText in listOf("Database Debug", "Tasks", "Observations")) {
+            assertTrue("Settings still shows \"$debugText\"", texts.none { it.contains(debugText) })
+        }
+        // Only the unenroll heading, its description, the Android ID and the delete button remain.
+        assertEquals(4, texts.size)
+    }
+
+    private fun allTexts(view: View): List<String> = when (view) {
+        is TextView -> listOf(view.text.toString())
+        is ViewGroup -> (0 until view.childCount).flatMap { allTexts(view.getChildAt(it)) }
+        else -> emptyList()
     }
 }
