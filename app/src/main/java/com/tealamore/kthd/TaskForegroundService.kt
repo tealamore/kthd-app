@@ -10,6 +10,7 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -39,7 +40,9 @@ class TaskForegroundService : Service() {
     private var pollingJob: Job? = null
     private var lastPollTime = System.currentTimeMillis()
     private var currentForegroundPackage: String? = null
-    private val usageTracker by lazy { ContinuousUsageTracker(ownPackage = packageName) }
+    private val usageTracker by lazy {
+        ContinuousUsageTracker(ownPackage = packageName, ignoredPackages = homeScreenPackages(packageManager))
+    }
     private var currentTaskId: Long = -1
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -376,6 +379,32 @@ class TaskForegroundService : Service() {
         private const val EXTRA_TASK_ID = "extra_task_id"
         private const val ACTION_STOP = "action_stop"
         private const val PROGRESS_SAVE_INTERVAL_MS = 15_000L
+
+        /**
+         * The phone's home screen apps (launchers), whose runs never trigger a decision.
+         * Activities registered for the home screen with a negative priority are left out:
+         * on many phones Settings registers one as a fallback while the phone starts up, and
+         * Settings is a real app.
+         */
+        internal fun homeScreenPackages(packageManager: PackageManager): Set<String> {
+            val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            val launchers = try {
+                packageManager.queryIntentActivities(home, PackageManager.MATCH_ALL)
+                    .filter { it.priority >= 0 }
+                    .mapNotNull { it.activityInfo?.packageName }
+                    .toMutableSet()
+            } catch (e: Exception) {
+                Log.e("TaskForegroundService", "Couldn't list home screen apps", e)
+                mutableSetOf()
+            }
+            // The participant's chosen launcher, unless none is chosen yet ("android" is the
+            // system's chooser).
+            packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)
+                ?.activityInfo?.packageName
+                ?.takeIf { it != "android" }
+                ?.let { launchers += it }
+            return launchers
+        }
 
         fun startService(context: Context, taskLabel: String, taskId: Long) {
             val intent = Intent(context, TaskForegroundService::class.java).apply {
