@@ -25,6 +25,9 @@ open class FakeTaskApiService : TaskApiService {
     override suspend fun deleteParticipantData(payload: DeleteParticipantPayload, idempotencyKey: String): DeleteParticipantResponse =
         throw UnsupportedOperationException("deleteParticipantData not stubbed")
 
+    override suspend fun sendTask(payload: TaskPayload, idempotencyKey: String): TaskResponse =
+        throw UnsupportedOperationException("sendTask not stubbed")
+
     /** Accepts error reports by default and records them. */
     override suspend fun reportError(payload: ErrorReportPayload, idempotencyKey: String): ErrorReportResponse {
         errorReports += payload

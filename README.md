@@ -58,6 +58,7 @@ Data is collected only after consent, and only while a task is active. The one e
 | Consent | That the participant agreed, and when. |
 | Each intervention opportunity | A random ID for the opportunity, the task's number on the phone (not its name), the **category** of the app in use, how long the stretch had lasted, whether the task is a focused task, how many times a different app came to the front during the task, and the time. |
 | Each decision | Whether to check in, the probability the decision was made with, whether the server or the phone made it, the bandit settings and versions used, and whether Android actually showed the notification. |
+| Each completed task | The task's name exactly as the participant typed it (cut to 500 characters), whether it was a focused task, when it started and ended, and how many seconds each app **category** was on screen during it. KTHD itself and the home screen are not counted. A task that is never ended is not sent. |
 | What happened in the next 5 minutes | Whether the screen was locked or turned off, whether the participant left the app, how many seconds that took, when the window started, and whether part of the window had to be rebuilt from Android's usage history (for example after a phone restart). |
 | The phone's copy of the bandit | The bandit's numbers (see [Resilient Bandits](#resilient-bandits)), so the server can check the phone's arithmetic. |
 | Error reports | When the server rejects a request, the app reports the failed request, including its body, along with the server's reply, so problems can be fixed. The body holds only the fields listed above. |
@@ -66,13 +67,13 @@ The app category is one of Android's own app categories: game, audio, video, ima
 
 ### Kept on the phone only
 
-- Task names, and when each task started and ended.
 - The name of the app the participant was using when an opportunity came up. The phone needs it to tell when the participant leaves that app, but it is never sent; only the app's category is.
 - A local copy of each opportunity, kept for 7 days after the server has it.
 
 ### Not collected
 
 - Names, email addresses, or any other contact details.
+- Which individual apps were used during a task: only their categories are sent.
 - What happens inside other apps: no messages, screens, typing, websites or content.
 - Location, contacts, photos, microphone or camera.
 - Anything before consent, or while no task is active (apart from finishing a measuring window, as above).
@@ -180,10 +181,11 @@ All code is under `app/src/main/java/com/tealamore/kthd/`.
 | :--- | :--- |
 | Screens | `ConsentFragment`, `PermissionFragment`, `HomeFragment`, `CreateTaskFragment`, `ActiveTaskFragment`, `CompletedTasksFragment`, `SettingsFragment`, `MainActivity` |
 | Tracking during a task | `TaskForegroundService` (the ongoing notification, the 20-second usage check, the check-in), `ContinuousUsageTracker` (the 5-minute trigger and 10-second break rule), `RewardEvaluator` (the 5-minute score) |
+| Task records | `TaskRecord` (seconds per app category from usage history, queued when a task ends) |
 | Bandit | `bandit/ResilientBandit` (server first, phone as fallback), `bandit/BanditMath` (Thompson sampling and updates), `bandit/LocalBandits`, `bandit/AppCategory`, `bandit/RewardWindowRecovery` and `bandit/RewardWindowWorker` (finishing windows after a restart), `bandit/BanditSyncWorker` |
 | Consent and deletion | `ConsentManager`, `ParticipantDataDeletion` |
 | Storage | `data/` (Room database: tasks, observations, bandit copies, queued requests) |
-| Network | `network/` (Retrofit API, the queue for consent, deletion and error requests) |
+| Network | `network/` (Retrofit API, the queue for consent, task records, deletion and error requests) |
 
 ### Database
 

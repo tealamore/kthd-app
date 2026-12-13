@@ -1,5 +1,6 @@
 package com.tealamore.kthd
 
+import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -7,6 +8,7 @@ import com.tealamore.kthd.data.AppDatabase
 import com.tealamore.kthd.data.Task
 import com.tealamore.kthd.data.TaskDao
 import com.tealamore.kthd.data.TaskStatus
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -14,6 +16,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -85,5 +88,28 @@ class TaskViewModelTest {
 
         val completedTasks = taskDao.getCompletedTasks().first()
         assertTrue(completedTasks.any { it.id == taskId && it.status == TaskStatus.COMPLETED })
+    }
+
+    @Test
+    fun completingATaskSendsItsRecord() = runBlocking {
+        val reported = CompletableDeferred<Task>()
+        val original = TaskViewModel.taskReporter
+        TaskViewModel.taskReporter = { _, task, _ -> reported.complete(task) }
+        try {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val viewModel = TaskViewModel(app)
+            val id = viewModel.startTask("Read chapter 2", focusedTask = true)
+            val task = AppDatabase.getDatabase(app).taskDao().getTaskById(id)!!
+
+            viewModel.completeTask(task)
+
+            val sent = withTimeout(5_000) { reported.await() }
+            assertEquals(id, sent.id)
+            assertEquals("Read chapter 2", sent.label)
+            assertEquals(TaskStatus.COMPLETED, sent.status)
+            assertNotNull(sent.completedAt)
+        } finally {
+            TaskViewModel.taskReporter = original
+        }
     }
 }

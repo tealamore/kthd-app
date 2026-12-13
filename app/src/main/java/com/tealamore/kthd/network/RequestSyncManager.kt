@@ -89,6 +89,13 @@ object RequestSyncManager {
         triggerSync: Boolean = true
     ): Long = enqueueRequest(context, RequestType.CONSENT, gson.toJson(payload), db, triggerSync)
 
+    suspend fun enqueueTask(
+        context: Context,
+        payload: TaskPayload,
+        db: AppDatabase? = null,
+        triggerSync: Boolean = true
+    ): Long = enqueueRequest(context, RequestType.TASK, gson.toJson(payload), db, triggerSync)
+
     /** Builds the queue entry for a participant data deletion request. */
     fun deleteParticipantRequest(payload: DeleteParticipantPayload): PendingRequest =
         PendingRequest(requestType = RequestType.DELETE_PARTICIPANT, payloadJson = gson.toJson(payload))
@@ -216,6 +223,8 @@ object RequestSyncManager {
                 api.deleteParticipantData(gson.fromJson(request.payloadJson, DeleteParticipantPayload::class.java), key)
             RequestType.ERROR_REPORT ->
                 api.reportError(gson.fromJson(request.payloadJson, ErrorReportPayload::class.java), key)
+            RequestType.TASK ->
+                api.sendTask(gson.fromJson(request.payloadJson, TaskPayload::class.java), key)
         }
     }
 
@@ -224,6 +233,7 @@ object RequestSyncManager {
         RequestType.CONSENT -> "POST /consent"
         RequestType.DELETE_PARTICIPANT -> "POST /participant/delete"
         RequestType.ERROR_REPORT -> "POST /error"
+        RequestType.TASK -> "POST /task"
     }
 
     /**
