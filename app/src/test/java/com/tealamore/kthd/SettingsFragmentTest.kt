@@ -4,10 +4,12 @@ import android.content.Context
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.test.core.app.ApplicationProvider
 import com.tealamore.kthd.network.ApiClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -15,7 +17,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
+import android.os.Looper
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -77,5 +82,31 @@ class SettingsFragmentTest {
         is TextView -> listOf(view.text.toString())
         is ViewGroup -> (0 until view.childCount).flatMap { allTexts(view.getChildAt(it)) }
         else -> emptyList()
+    }
+
+    @Test
+    fun deleteButtonAsksFirstAndCancelDeletesNothing() {
+        val controller = Robolectric.buildActivity(AppCompatActivity::class.java)
+        controller.get().setTheme(R.style.Theme_KTHD)
+        val activity = controller.setup().get()
+        val fragment = SettingsFragment()
+        activity.supportFragmentManager.beginTransaction()
+            .add(android.R.id.content, fragment, "SettingsFragment")
+            .commitNow()
+
+        fragment.requireView().findViewById<View>(R.id.button_delete_participant_data).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+        assertTrue(dialog.isShowing)
+        val title = dialog.findViewById<TextView>(androidx.appcompat.R.id.alertTitle)?.text.toString()
+        assertEquals(context.getString(R.string.delete_data_dialog_title), title)
+
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertFalse(dialog.isShowing)
+        // Still on Settings: nothing was deleted and no navigation happened.
+        assertTrue(fragment.isAdded)
     }
 }
